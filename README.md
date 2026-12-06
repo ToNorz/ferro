@@ -90,7 +90,7 @@ Closing a VM's window asks whether to shut it down, suspend it or force it off.
 | ⌥⌘Z | Suspend to disk |
 | ⌥⌘S | Shut down (press again to force) |
 | ⌥⌘. | Force stop |
-| ⌥⌘K | Capture system keys such as ⌘Tab for the guest |
+| ⌥⌘K | Capture system keys such as ⌘Tab for the guest (off by default) |
 
 ### Snapshots
 
