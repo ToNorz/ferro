@@ -25,6 +25,12 @@ is a vulnerability.
 emulate hardware itself, so guest-to-host escapes are generally bugs in macOS. Report
 those to Apple, though we'd like to hear about them too.
 
+VMs on the **QEMU engine** (all x86_64 VMs, and ARM64 VMs set to use it) are different:
+QEMU emulates their hardware in a process that runs as you, with no app sandbox. A
+guest-to-host escape there is a QEMU bug; report it to the
+[QEMU project](https://www.qemu.org/contribute/security-process/). Ferro talks to QEMU over
+a Unix socket in a directory only your account can open.
+
 **What a guest can reach**, depending on its settings:
 
 | Setting | What the guest gets | Default |

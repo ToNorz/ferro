@@ -29,7 +29,7 @@ use objc2_foundation::{
 use objc2_virtualization::*;
 
 use crate::bundle::Bundle;
-use crate::config::GuestOs;
+use crate::config::{Engine, GuestOs};
 use crate::machine::{self, BuildOptions, Console};
 use crate::util::{completion_result, ns_error, ns_str};
 
@@ -216,6 +216,9 @@ fn state_name(state: VZVirtualMachineState) -> &'static str {
 }
 
 pub fn run(bundle: Bundle, opts: RunOptions) -> Result<()> {
+    if bundle.config.engine() == Engine::Qemu {
+        return crate::qemu::run(bundle, opts.headless, opts.fresh, opts.iso);
+    }
     let mtm = MainThreadMarker::new().expect("VMs must be run from the main thread");
     if !unsafe { VZVirtualMachine::isSupported() } {
         bail!("virtualization is not supported on this Mac");

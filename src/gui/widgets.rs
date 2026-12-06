@@ -252,7 +252,7 @@ impl FerroApp {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Install Linux from an ARM64 ISO, or macOS from an Apple restore image."),
+                    .child("Install Linux or Windows from an ISO, or macOS from an Apple restore image."),
             )
             .child(
                 Button::new("empty-new")

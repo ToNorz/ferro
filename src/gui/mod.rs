@@ -35,6 +35,7 @@ actions!(ferro, [Quit, NewVm]);
 
 pub const LINUX_LOGO: &str = "ferro/linux.svg";
 pub const APPLE_LOGO: &str = "ferro/apple.svg";
+pub const WINDOWS_LOGO: &str = "ferro/windows.svg";
 /// The Ferro mark in two layers, so each can take its own color.
 pub const MARK: &str = "ferro/mark.svg";
 pub const MARK_ACCENT: &str = "ferro/mark-accent.svg";
@@ -47,6 +48,7 @@ impl AssetSource for Assets {
         let data: &'static [u8] = match path {
             LINUX_LOGO => include_bytes!("../../assets/os/linux.svg"),
             APPLE_LOGO => include_bytes!("../../assets/os/apple.svg"),
+            WINDOWS_LOGO => include_bytes!("../../assets/os/windows.svg"),
             MARK => include_bytes!("../../assets/logo/ferro-mark-base.svg"),
             MARK_ACCENT => include_bytes!("../../assets/logo/ferro-mark-accent.svg"),
             _ => return gpui_kit::assets::Assets.load(path),
@@ -622,6 +624,7 @@ impl FerroApp {
         Icon::empty().path(match os {
             GuestOs::Linux => LINUX_LOGO,
             GuestOs::Macos => APPLE_LOGO,
+            GuestOs::Windows => WINDOWS_LOGO,
         })
     }
 }

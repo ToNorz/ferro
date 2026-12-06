@@ -11,6 +11,7 @@ pub const CONFIG_VERSION: u32 = 1;
 pub enum GuestOs {
     Linux,
     Macos,
+    Windows,
 }
 
 impl std::fmt::Display for GuestOs {
@@ -18,6 +19,48 @@ impl std::fmt::Display for GuestOs {
         f.write_str(match self {
             GuestOs::Linux => "Linux",
             GuestOs::Macos => "macOS",
+            GuestOs::Windows => "Windows",
+        })
+    }
+}
+
+/// The guest's CPU architecture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Arch {
+    /// Same as the Mac: runs at native speed.
+    #[default]
+    Arm64,
+    /// Intel/AMD PCs: always emulated, so much slower than ARM64.
+    X86_64,
+}
+
+impl std::fmt::Display for Arch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Arch::Arm64 => "ARM64",
+            Arch::X86_64 => "x86_64",
+        })
+    }
+}
+
+/// What runs the VM.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// Apple's Virtualization.framework, in Ferro's own process and window.
+    #[default]
+    Apple,
+    /// QEMU, driven by Ferro: Hypervisor.framework acceleration for ARM64 guests, and
+    /// emulation for x86_64 guests, which Apple's frameworks can't run at all.
+    Qemu,
+}
+
+impl std::fmt::Display for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Engine::Apple => "Apple Virtualization",
+            Engine::Qemu => "QEMU",
         })
     }
 }
@@ -70,6 +113,10 @@ pub struct VmConfig {
     pub version: u32,
     pub name: String,
     pub os: GuestOs,
+    pub arch: Arch,
+    /// The engine asked for. See [`VmConfig::engine`] for the one that actually runs it.
+    #[serde(rename = "engine")]
+    pub engine_choice: Engine,
     pub cpus: usize,
     pub memory_mib: u64,
     pub display: Display,
@@ -77,8 +124,10 @@ pub struct VmConfig {
     /// Stable MAC address so the guest keeps its DHCP lease across boots.
     pub mac_address: Option<String>,
     pub shared_folders: Vec<SharedFolder>,
-    /// Installer / live ISO, attached as a read-only USB drive (Linux only).
+    /// Installer / live ISO, attached as a read-only USB drive (Linux and Windows).
     pub iso: Option<PathBuf>,
+    /// A second read-only ISO, such as the virtio-win drivers for Windows guests.
+    pub driver_iso: Option<PathBuf>,
     pub kernel_boot: Option<LinuxKernelBoot>,
     pub audio: bool,
     pub microphone: bool,
@@ -96,6 +145,8 @@ impl Default for VmConfig {
             version: CONFIG_VERSION,
             name: String::new(),
             os: GuestOs::Linux,
+            arch: Arch::Arm64,
+            engine_choice: Engine::Apple,
             cpus: 2,
             memory_mib: 4096,
             display: Display::default(),
@@ -103,6 +154,7 @@ impl Default for VmConfig {
             mac_address: None,
             shared_folders: Vec::new(),
             iso: None,
+            driver_iso: None,
             kernel_boot: None,
             audio: true,
             microphone: false,
@@ -111,5 +163,49 @@ impl Default for VmConfig {
             nested_virtualization: false,
             created_at: 0,
         }
+    }
+}
+
+impl VmConfig {
+    /// The engine that runs this VM. Apple's frameworks only run ARM64 guests, so x86_64
+    /// guests always use QEMU, and macOS guests always use Apple's.
+    pub fn engine(&self) -> Engine {
+        match (self.os, self.arch) {
+            (GuestOs::Macos, _) => Engine::Apple,
+            (_, Arch::X86_64) => Engine::Qemu,
+            _ => self.engine_choice,
+        }
+    }
+
+    /// Whether the guest's CPU instructions are translated in software (slow) rather than
+    /// run directly by the Mac's CPU.
+    pub fn is_emulated(&self) -> bool {
+        self.arch != Arch::Arm64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_configs_default_to_native_arm64() {
+        let cfg: VmConfig = serde_json::from_str(r#"{"name":"old","os":"linux"}"#).unwrap();
+        assert_eq!(cfg.arch, Arch::Arm64);
+        assert_eq!(cfg.engine(), Engine::Apple);
+        assert!(cfg.driver_iso.is_none());
+    }
+
+    #[test]
+    fn engine_follows_architecture() {
+        let mut cfg = VmConfig { os: GuestOs::Windows, ..Default::default() };
+        assert_eq!(cfg.engine(), Engine::Apple);
+        cfg.arch = Arch::X86_64;
+        assert_eq!(cfg.engine(), Engine::Qemu);
+        assert!(cfg.is_emulated());
+        let mac = VmConfig { os: GuestOs::Macos, engine_choice: Engine::Qemu, ..Default::default() };
+        assert_eq!(mac.engine(), Engine::Apple);
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""arch":"x86_64""#) && json.contains(r#""engine":"apple""#));
     }
 }

@@ -54,7 +54,7 @@ pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualM
         vm.setMemorySize(cfg.memory_mib * 1024 * 1024);
 
         match cfg.os {
-            GuestOs::Linux => configure_linux(&vm, bundle, opts)?,
+            GuestOs::Linux | GuestOs::Windows => configure_generic(&vm, bundle, opts)?,
             GuestOs::Macos => configure_macos(&vm, bundle)?,
         }
 
@@ -74,23 +74,31 @@ pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualM
                 VZDiskImageSynchronizationMode::Full,
             )
             .map_err(|e| ns_error(&e).context(format!("attaching {}", disk.display())))?;
-        let block = VZVirtioBlockDeviceConfiguration::initWithAttachment(
-            VZVirtioBlockDeviceConfiguration::alloc(),
-            &attachment,
-        );
-        storage.push(Retained::into_super(block));
+        if cfg.os == GuestOs::Windows {
+            // Windows has no virtio-blk driver until virtio-win is installed, but it has
+            // a built-in NVMe driver, so setup can see the disk without extra drivers.
+            let nvme = VZNVMExpressControllerDeviceConfiguration::initWithAttachment(
+                VZNVMExpressControllerDeviceConfiguration::alloc(),
+                &attachment,
+            );
+            storage.push(Retained::into_super(nvme));
+        } else {
+            let block = VZVirtioBlockDeviceConfiguration::initWithAttachment(
+                VZVirtioBlockDeviceConfiguration::alloc(),
+                &attachment,
+            );
+            storage.push(Retained::into_super(block));
+        }
 
-        let iso = opts.iso.as_ref().or(cfg.iso.as_ref());
-        if let Some(iso) = iso.filter(|_| cfg.os == GuestOs::Linux) {
-            if !iso.exists() {
-                bail!("ISO {} not found", iso.display());
-            }
+        // Removable media, as USB drives: the installer, extra drivers and, for Windows
+        // installs, the setup helper disk (see windows.rs).
+        for (path, read_only) in bundle.removable_media(opts.iso.as_ref())? {
             let attachment = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(
                 VZDiskImageStorageDeviceAttachment::alloc(),
-                &file_url(iso),
-                true,
+                &file_url(&path),
+                read_only,
             )
-            .map_err(|e| ns_error(&e).context(format!("attaching {}", iso.display())))?;
+            .map_err(|e| ns_error(&e).context(format!("attaching {}", path.display())))?;
             let usb = VZUSBMassStorageDeviceConfiguration::initWithAttachment(
                 VZUSBMassStorageDeviceConfiguration::alloc(),
                 &attachment,
@@ -162,7 +170,8 @@ pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualM
                 let tag = match cfg.os {
                     // macOS guests auto-mount this tag at /Volumes/My Shared Files.
                     GuestOs::Macos => VZVirtioFileSystemDeviceConfiguration::macOSGuestAutomountTag(),
-                    GuestOs::Linux => ns_str(LINUX_SHARE_TAG),
+                    // Windows guests read it through virtio-win's VirtIO-FS service.
+                    GuestOs::Linux | GuestOs::Windows => ns_str(LINUX_SHARE_TAG),
                 };
                 let fs_dev = VZVirtioFileSystemDeviceConfiguration::initWithTag(
                     VZVirtioFileSystemDeviceConfiguration::alloc(),
@@ -253,7 +262,8 @@ fn check_resources(cfg: &VmConfig) -> Result<()> {
     Ok(())
 }
 
-unsafe fn configure_linux(vm: &VZVirtualMachineConfiguration, bundle: &Bundle, _opts: &BuildOptions) -> Result<()> {
+/// Linux and Windows: a generic ARM64 machine with UEFI firmware.
+unsafe fn configure_generic(vm: &VZVirtualMachineConfiguration, bundle: &Bundle, _opts: &BuildOptions) -> Result<()> {
     let cfg = &bundle.config;
     unsafe {
         let platform = VZGenericPlatformConfiguration::new();
@@ -267,7 +277,7 @@ unsafe fn configure_linux(vm: &VZVirtualMachineConfiguration, bundle: &Bundle, _
         }
         vm.setPlatform(&platform);
 
-        if let Some(kb) = &cfg.kernel_boot {
+        if let Some(kb) = cfg.kernel_boot.as_ref().filter(|_| cfg.os == GuestOs::Linux) {
             let kernel = crate::kernel::prepare(&kb.kernel, &bundle.path.join("kernel.unpacked"))?;
             let loader = VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &file_url(&kernel));
             if let Some(initrd) = &kb.initrd {
@@ -382,7 +392,7 @@ pub fn random_mac() -> String {
 pub fn regenerate_machine_id(bundle: &Bundle) -> Result<()> {
     let data = unsafe {
         match bundle.config.os {
-            GuestOs::Linux => VZGenericMachineIdentifier::new().dataRepresentation(),
+            GuestOs::Linux | GuestOs::Windows => VZGenericMachineIdentifier::new().dataRepresentation(),
             GuestOs::Macos => VZMacMachineIdentifier::new().dataRepresentation(),
         }
     };

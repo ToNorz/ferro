@@ -8,6 +8,28 @@ out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- **Windows guests.** Pick **Windows** when creating a VM and choose an installer ISO.
+  Windows 11 on ARM runs natively on Apple's Virtualization framework (experimental),
+  with its disk on NVMe so setup finds it without extra drivers. While an installer is
+  attached, Ferro also attaches a small setup disk whose `autounattend.xml` sets
+  Microsoft's `LabConfig` switches, so Windows 11 installs without a TPM or Secure Boot,
+  and `BypassNRO`, so a local account works offline. An optional driver ISO slot takes
+  the virtio-win drivers.
+- **x86_64 emulation.** Linux and Windows VMs can be x86_64. Apple's frameworks can't run
+  x86 machines, so these run on QEMU (from Homebrew or MacPorts), which Ferro starts and
+  controls: Shut Down, Force Stop and Suspend work as for other VMs. Suspend saves the
+  machine state into the bundle and Resume restores it.
+- **QEMU engine for ARM64 guests.** Linux and Windows on ARM can run on QEMU with
+  Hypervisor.framework acceleration instead of Apple's Virtualization framework, under
+  *Boot ▸ Engine*. It's a fallback for guests the Apple engine doesn't boot.
+
+### Changed
+
+- VM configs gain `arch`, `engine` and `driver_iso`. Older configs read as ARM64 on the
+  Apple engine, as before.
+
 ## [0.2.1] - 2026-12-06
 
 ### Changed

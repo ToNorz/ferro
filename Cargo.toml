@@ -29,3 +29,4 @@ signal-hook = "0.4"
 gpui-kit = "=0.11.0"
 # Compile Metal shaders at runtime so building doesn't require full Xcode.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["runtime_shaders"] }
+fatfs = "0.3"

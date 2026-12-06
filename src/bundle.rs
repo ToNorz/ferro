@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{CONFIG_VERSION, VmConfig};
+use crate::config::{CONFIG_VERSION, GuestOs, VmConfig};
 
 pub const BUNDLE_EXT: &str = "ferrovm";
 /// Subdirectory of a bundle holding its snapshots.
@@ -157,6 +157,30 @@ impl Bundle {
     }
     fn lock_path(&self) -> PathBuf {
         self.path.join("run.lock")
+    }
+
+    /// The removable drives to attach for this boot, with whether each is read-only: the
+    /// installer ISO (`iso_override` or the configured one), a driver ISO, and the Windows
+    /// setup helper disk while an installer is attached (see windows.rs). Both engines use it.
+    pub fn removable_media(&self, iso_override: Option<&PathBuf>) -> Result<Vec<(PathBuf, bool)>> {
+        let cfg = &self.config;
+        if cfg.os == GuestOs::Macos {
+            return Ok(Vec::new());
+        }
+        let mut media = Vec::new();
+        let iso = iso_override.or(cfg.iso.as_ref());
+        for path in [iso, cfg.driver_iso.as_ref()].into_iter().flatten() {
+            if !path.exists() {
+                bail!("{} not found", path.display());
+            }
+            media.push((path.clone(), true));
+        }
+        if cfg.os == GuestOs::Windows && iso.is_some() {
+            let disk = self.path.join(crate::windows::SETUP_DISK);
+            crate::windows::ensure_setup_disk(&disk)?;
+            media.push((disk, true));
+        }
+        Ok(media)
     }
 
     pub fn has_saved_state(&self) -> bool {

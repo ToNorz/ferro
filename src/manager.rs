@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::bundle::{self, Bundle};
-use crate::config::{Display, GuestOs, SharedFolder, VmConfig};
+use crate::config::{Arch, Display, Engine, GuestOs, SharedFolder, VmConfig};
 use crate::machine;
 use crate::runner::ControlSignal;
 
@@ -51,9 +51,9 @@ pub fn default_cpus() -> usize {
     machine::host_cpu_count().div_ceil(2).clamp(2, 8)
 }
 
-/// Half the host's RAM, capped at 4 GiB for Linux and 8 GiB for macOS guests.
+/// Half the host's RAM, capped at 4 GiB for Linux and 8 GiB for macOS and Windows guests.
 pub fn default_memory_mib(os: GuestOs) -> u64 {
-    let cap = if os == GuestOs::Macos { 8192 } else { 4096 };
+    let cap = if os == GuestOs::Linux { 4096 } else { 8192 };
     (machine::host_memory_bytes() >> 21).clamp(2048, cap)
 }
 
@@ -71,24 +71,40 @@ pub fn unique_name(base: &str) -> String {
     (2..).map(|i| format!("{base}-{i}")).find(|n| !Bundle::exists(n)).unwrap()
 }
 
-pub struct NewLinuxVm {
+/// A new Linux or Windows VM, booted from an installer ISO.
+pub struct NewVm {
     pub name: String,
+    pub os: GuestOs,
+    pub arch: Arch,
+    pub engine: Engine,
     pub cpus: usize,
     pub memory_mib: u64,
     pub disk_bytes: u64,
     pub iso: Option<PathBuf>,
+    /// Extra drivers, such as the virtio-win ISO for Windows.
+    pub driver_iso: Option<PathBuf>,
 }
 
-pub fn create_linux(vm: NewLinuxVm) -> Result<()> {
+pub fn create_vm(vm: NewVm) -> Result<()> {
     bundle::validate_name(&vm.name)?;
-    let iso = vm.iso.map(|p| fs::canonicalize(&p).with_context(|| format!("{} not found", p.display()))).transpose()?;
+    if vm.os == GuestOs::Macos {
+        bail!("macOS VMs are made by installing a restore image");
+    }
+    let canonical = |p: Option<PathBuf>| {
+        p.map(|p| fs::canonicalize(&p).with_context(|| format!("{} not found", p.display()))).transpose()
+    };
     let cfg = VmConfig {
         name: vm.name,
-        os: GuestOs::Linux,
+        os: vm.os,
+        arch: vm.arch,
+        engine_choice: vm.engine,
         cpus: vm.cpus,
         memory_mib: vm.memory_mib,
         mac_address: Some(machine::random_mac()),
-        iso,
+        iso: canonical(vm.iso)?,
+        driver_iso: canonical(vm.driver_iso)?,
+        // Linux's SPICE agent is the only clipboard integration there is.
+        clipboard: vm.os == GuestOs::Linux,
         created_at: bundle::now_secs(),
         ..Default::default()
     };
@@ -98,6 +114,12 @@ pub fn create_linux(vm: NewLinuxVm) -> Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Whether the QEMU engine can run guests of this architecture on this Mac, and if
+/// not, why.
+pub fn qemu_status(arch: Arch) -> Result<(), String> {
+    crate::qemu::find(arch).map(|_| ()).map_err(|e| format!("{e:#}"))
 }
 
 /// Load, modify and save a VM's config.
@@ -134,6 +156,9 @@ pub fn start(name: &str, opts: StartOptions) -> Result<Child> {
         Status::Running(pid) => bail!("{name} is already running (pid {pid})"),
         Status::Incomplete => bail!("macOS installation into {name} never finished; delete it and create it again"),
         _ => {}
+    }
+    if bundle.config.engine() == Engine::Qemu {
+        crate::qemu::find(bundle.config.arch)?;
     }
     // Bundles made by older versions were world-readable.
     bundle.make_private()?;
@@ -433,8 +458,18 @@ mod tests {
         let home = std::env::temp_dir().join(format!("ferro-test-{}", std::process::id()));
         // SAFETY: no other test reads FERRO_HOME.
         unsafe { std::env::set_var("FERRO_HOME", &home) };
-        let vm = NewLinuxVm { name: "snap".into(), cpus: 2, memory_mib: 2048, disk_bytes: 1 << 20, iso: None };
-        create_linux(vm).unwrap();
+        let vm = NewVm {
+            name: "snap".into(),
+            os: GuestOs::Linux,
+            arch: Arch::Arm64,
+            engine: Engine::Apple,
+            cpus: 2,
+            memory_mib: 2048,
+            disk_bytes: 1 << 20,
+            iso: None,
+            driver_iso: None,
+        };
+        create_vm(vm).unwrap();
         let b = Bundle::open("snap").unwrap();
         fs::write(b.disk_path(), "before").unwrap();
 

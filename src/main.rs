@@ -15,9 +15,11 @@ mod kernel;
 mod machine;
 mod macos;
 mod manager;
+mod qemu;
 mod runner;
 mod update;
 mod util;
+mod windows;
 
 use anyhow::{Context, Result, anyhow, bail};
 

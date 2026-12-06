@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use super::widgets::{icon_tile, page, section, setting_row, status_pill, stepper};
 use super::{FerroApp, VmRow};
-use crate::config::{GuestOs, NetworkMode};
+use crate::config::{Arch, Engine, GuestOs, NetworkMode};
 use crate::machine::{self, LINUX_SHARE_TAG, ROSETTA_TAG};
 use crate::manager::{self, DISPLAY_PRESETS, Status};
 use crate::runner::ControlSignal;
@@ -34,7 +34,7 @@ impl FerroApp {
             );
         }
         children.push(self.hardware_section(vm, cx).into_any_element());
-        if vm.config.os == GuestOs::Linux {
+        if vm.config.os != GuestOs::Macos {
             children.push(self.boot_section(vm, cx).into_any_element());
         }
         children.push(self.network_section(vm, cx).into_any_element());
@@ -48,8 +48,14 @@ impl FerroApp {
 
     fn render_header(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = &vm.config;
+        let platform = match (c.os, c.engine(), c.is_emulated()) {
+            (GuestOs::Macos, _, _) => String::new(),
+            (_, _, true) => format!(" · {} emulated", c.arch),
+            (_, Engine::Qemu, false) => format!(" · {} on QEMU", c.arch),
+            (_, Engine::Apple, false) => String::new(),
+        };
         let subtitle = format!(
-            "{} · {} CPUs · {} memory · {} disk",
+            "{}{platform} · {} CPUs · {} memory · {} disk",
             c.os,
             c.cpus,
             format_size(c.memory_mib << 20),
@@ -92,8 +98,10 @@ impl FerroApp {
                         .on_click(cx.listener(move |this, _, _, cx| this.control(&a, ControlSignal::Shutdown, cx)))
                         .into_any_element(),
                 );
+                let can_suspend = vm.config.engine() == Engine::Apple || crate::qemu::can_suspend(&vm.config);
                 primary.push(
                     Button::new("suspend")
+                        .disabled(!can_suspend)
                         .icon(IconName::Pause)
                         .label("Suspend")
                         .tooltip("Save the VM's memory to disk and stop it. Resume picks up where it left off.")
@@ -272,7 +280,11 @@ impl FerroApp {
             });
         let mut rows = vec![setting_row(
             "Installer ISO",
-            Some(if c.iso.is_some() {
+            Some(if c.iso.is_some() && c.os == GuestOs::Windows {
+                format!(
+                    "{iso_label} · attached with Ferro's setup disk for Windows 11. Eject both by ejecting this once Windows is installed"
+                )
+            } else if c.iso.is_some() {
                 format!("{iso_label} · attached as a USB drive. Eject it once the install is done")
             } else {
                 "None attached".to_string()
@@ -280,9 +292,13 @@ impl FerroApp {
             iso_controls,
             cx,
         )];
-        if let Some(k) = &c.kernel_boot {
+        if c.os == GuestOs::Windows || c.driver_iso.is_some() {
+            rows.push(self.driver_iso_row(vm, cx).into_any_element());
+        }
+        if let Some(k) = c.kernel_boot.as_ref().filter(|_| c.os == GuestOs::Linux) {
             rows.push(setting_row("Kernel boot", Some(format!("{} {}", k.kernel.display(), k.cmdline)), div(), cx));
         }
+        rows.push(self.engine_row(vm, cx).into_any_element());
         section("Boot", rows, cx)
     }
 
@@ -299,7 +315,17 @@ impl FerroApp {
             })),
             cx,
         )];
-        if nat {
+        if nat && c.engine() == Engine::Qemu {
+            rows.push(setting_row(
+                "Address",
+                Some(format!(
+                    "QEMU's private NAT: the guest gets 10.0.2.15 and reaches this Mac at 10.0.2.2 · MAC {}",
+                    c.mac_address.as_deref().unwrap_or("random")
+                )),
+                div(),
+                cx,
+            ));
+        } else if nat {
             rows.push(setting_row(
                 "Address",
                 Some(match (&vm.ip, vm.status.is_running()) {
@@ -421,12 +447,21 @@ impl FerroApp {
             })
             .collect();
         let name = vm.name.clone();
-        let hint = match c.os {
-            GuestOs::Linux if !c.shared_folders.is_empty() => {
+        let hint = match (c.os, c.engine()) {
+            (GuestOs::Linux, Engine::Qemu) => {
+                "Shared over 9p. In the guest: sudo mount -t 9p -o trans=virtio <folder name> /mnt".to_string()
+            }
+            (GuestOs::Linux, _) if !c.shared_folders.is_empty() => {
                 format!("In the guest: sudo mount -t virtiofs {LINUX_SHARE_TAG} /mnt")
             }
-            GuestOs::Linux => "Shared with the guest over virtiofs".to_string(),
-            GuestOs::Macos => "Folders appear in the guest at /Volumes/My Shared Files".to_string(),
+            (GuestOs::Linux, _) => "Shared with the guest over virtiofs".to_string(),
+            (GuestOs::Windows, Engine::Apple) => {
+                "In the guest, install WinFsp and the VirtIO-FS service from the virtio-win drivers".to_string()
+            }
+            (GuestOs::Windows, Engine::Qemu) => {
+                "Not available for Windows on QEMU yet. Use a network share instead".to_string()
+            }
+            (GuestOs::Macos, _) => "Folders appear in the guest at /Volumes/My Shared Files".to_string(),
         };
         rows.push(setting_row(
             if c.shared_folders.is_empty() { "No shared folders" } else { "Add another" },
@@ -449,7 +484,9 @@ impl FerroApp {
 
     fn integration_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = &vm.config;
-        let linux = c.os == GuestOs::Linux;
+        // These integrations come from Apple's Virtualization framework.
+        let apple = c.engine() == Engine::Apple;
+        let linux = c.os == GuestOs::Linux && apple;
         let toggle =
             |id: &'static str, checked: bool, f: fn(&mut crate::config::VmConfig, bool), cx: &mut Context<Self>| {
                 let name = vm.name.clone();
@@ -497,14 +534,24 @@ impl FerroApp {
                 control,
                 cx,
             ));
-            if unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() } {
-                rows.push(setting_row(
-                    "Nested virtualization",
-                    Some("Let this VM run VMs of its own".into()),
-                    toggle("nested", c.nested_virtualization, |c, v| c.nested_virtualization = v, cx),
-                    cx,
-                ));
-            }
+        }
+        if apple
+            && c.os != GuestOs::Macos
+            && unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() }
+        {
+            rows.push(setting_row(
+                "Nested virtualization",
+                Some(
+                    if c.os == GuestOs::Windows {
+                        "Let this VM run VMs of its own, such as WSL 2 or Hyper-V"
+                    } else {
+                        "Let this VM run VMs of its own"
+                    }
+                    .into(),
+                ),
+                toggle("nested", c.nested_virtualization, |c, v| c.nested_virtualization = v, cx),
+                cx,
+            ));
         }
         section("Integration", rows, cx)
     }
@@ -525,5 +572,88 @@ impl FerroApp {
             )],
             cx,
         )
+    }
+
+    /// A second ISO, such as the virtio-win drivers for Windows.
+    fn driver_iso_row(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = &vm.config;
+        let (n1, n2) = (vm.name.clone(), vm.name.clone());
+        let label = c
+            .driver_iso
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|f| format!("{} · attached as a USB drive", f.to_string_lossy()));
+        let controls = h_flex()
+            .gap_2()
+            .child(
+                Button::new("choose-driver-iso")
+                    .small()
+                    .label(if c.driver_iso.is_some() { "Change…" } else { "Choose…" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let name = n1.clone();
+                        this.pick_path(false, "Attach", cx, move |this, path, cx| {
+                            this.edit(&name, |c| c.driver_iso = Some(path), cx)
+                        });
+                    })),
+            )
+            .when(c.driver_iso.is_some(), |d| {
+                d.child(
+                    Button::new("eject-driver-iso")
+                        .small()
+                        .ghost()
+                        .label("Eject")
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit(&n2, |c| c.driver_iso = None, cx))),
+                )
+            });
+        setting_row(
+            "Driver ISO",
+            Some(label.unwrap_or_else(|| {
+                "None attached. The virtio-win ISO has Windows drivers for networking and shared folders".into()
+            })),
+            controls,
+            cx,
+        )
+    }
+
+    /// What runs the VM. ARM64 guests can switch between Apple's framework and QEMU.
+    fn engine_row(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = &vm.config;
+        let engine = c.engine();
+        let mut hint = match (c.arch, engine) {
+            (Arch::X86_64, _) => {
+                "QEMU emulates this x86_64 machine, so it runs much slower than an ARM64 guest".to_string()
+            }
+            (Arch::Arm64, Engine::Apple) => "Apple's Virtualization framework".to_string(),
+            (Arch::Arm64, Engine::Qemu) => "QEMU, accelerated by Hypervisor.framework".to_string(),
+        };
+        if engine == Engine::Qemu
+            && let Err(why) = manager::qemu_status(c.arch)
+        {
+            hint = format!("{hint} · {why}");
+        }
+        if vm.status == Status::Suspended {
+            hint = format!("{hint} · discard the saved state to switch");
+        }
+        let locked = vm.status.is_running() || vm.status == Status::Suspended;
+        let control = if c.arch == Arch::Arm64 {
+            let pick = |id: &'static str, label: &'static str, value: Engine, cx: &mut Context<Self>| {
+                let name = vm.name.clone();
+                Button::new(id)
+                    .small()
+                    .label(label)
+                    .disabled(locked)
+                    .when(engine == value, |b| b.primary())
+                    .when(engine != value, |b| b.ghost())
+                    .on_click(cx.listener(move |this, _, _, cx| this.edit(&name, |c| c.engine_choice = value, cx)))
+            };
+            h_flex()
+                .gap_1()
+                .child(pick("engine-apple", "Apple", Engine::Apple, cx))
+                .child(pick("engine-qemu", "QEMU", Engine::Qemu, cx))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        setting_row("Engine", Some(hint), control, cx)
     }
 }
