@@ -24,6 +24,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSSize, NSTimer,
+    NSUserDefaults,
 };
 use objc2_virtualization::*;
 
@@ -86,9 +87,41 @@ fn exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// How many fingers swipe between full screen apps on the trackpad, if swiping does that.
+/// It is three by default; macOS moves it to four when three-finger drag takes three.
+fn space_swipe_fingers() -> Option<u32> {
+    /// The trackpad setting's value for "swipe between full screen apps".
+    const SWITCH_SPACES: isize = 2;
+    let suite = ns_str("com.apple.AppleMultitouchTrackpad");
+    let defaults = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&suite))?;
+    let gesture = |key: &str| defaults.integerForKey(&ns_str(key));
+    if gesture("TrackpadThreeFingerHorizSwipeGesture") == SWITCH_SPACES {
+        Some(3)
+    } else if gesture("TrackpadFourFingerHorizSwipeGesture") == SWITCH_SPACES {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// How to leave full screen. While system keys are captured the guest gets the keyboard,
+/// so suggest the trackpad swipe, or else the menu bar, which can slide in then.
+fn full_screen_hint_text(capturing_keys: bool) -> String {
+    if !capturing_keys {
+        return "Press ⌃⌘F to exit full screen".into();
+    }
+    match space_swipe_fingers() {
+        Some(fingers) => {
+            let fingers = if fingers == 3 { "three" } else { "four" };
+            format!("Swipe left or right with {fingers} fingers to leave full screen")
+        }
+        None => "Move the pointer to the top of the screen to exit full screen".into(),
+    }
+}
+
 /// A dark rounded label telling the user how to leave full screen; starts hidden.
 fn full_screen_hint(mtm: MainThreadMarker) -> Retained<NSBox> {
-    let label = NSTextField::labelWithString(&ns_str("Press ⌃⌘F to exit full screen"), mtm);
+    let label = NSTextField::labelWithString(&ns_str(&full_screen_hint_text(false)), mtm);
     label.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
     label.setTextColor(Some(&NSColor::whiteColor()));
     label.sizeToFit();
@@ -116,20 +149,54 @@ fn full_screen_hint(mtm: MainThreadMarker) -> Retained<NSBox> {
 const PRESSURE_WARN: i32 = 2;
 const PRESSURE_CRITICAL: i32 = 4;
 
+/// Start taking memory from the guest once macOS has less than this percentage free.
+const FREE_PCT_LOW: i32 = 20;
+/// Only give memory back once macOS has at least this percentage free.
+const FREE_PCT_HIGH: i32 = 35;
+
+fn sysctl_i32(name: &std::ffi::CStr, default: i32) -> i32 {
+    let mut value = default;
+    let mut len = std::mem::size_of::<i32>();
+    let r = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut len, std::ptr::null_mut(), 0) };
+    if r == 0 { value } else { default }
+}
+
 /// macOS's memory pressure level: 1 normal, [`PRESSURE_WARN`] or [`PRESSURE_CRITICAL`].
 fn host_memory_pressure() -> i32 {
-    let mut level: i32 = 1;
-    let mut len = std::mem::size_of::<i32>();
-    unsafe {
-        libc::sysctlbyname(
-            c"kern.memorystatus_vm_pressure_level".as_ptr(),
-            (&raw mut level).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    level
+    sysctl_i32(c"kern.memorystatus_vm_pressure_level", 1)
+}
+
+/// Percentage of the Mac's memory that is free or cheap to reclaim, as `memory_pressure` reports it.
+fn host_free_percent() -> i32 {
+    sysctl_i32(c"kern.memorystatus_level", 100)
+}
+
+/// The memory watch's next move for a guest with `full` bytes of memory whose balloon target is
+/// `current`, given how much memory macOS has to spare.
+#[derive(Debug, PartialEq, Eq)]
+enum BalloonMove {
+    Shrink(u64),
+    Hold,
+    Grow(u64),
+}
+
+fn balloon_move(full: u64, current: u64, free_pct: i32, pressure: i32) -> BalloonMove {
+    const MIB: u64 = 1 << 20;
+    // Small steps let the guest drop disk cache first instead of losing memory it is using.
+    let step = (full / 8).max(256 * MIB);
+    // The guest can't tell us what it needs, so never squeeze it below this.
+    let floor = (full / 4).max(full.min(1 << 30)) & !(MIB - 1);
+    let current = current.min(full);
+    let tight = pressure >= PRESSURE_WARN || free_pct < FREE_PCT_LOW;
+    let roomy = pressure < PRESSURE_WARN && free_pct >= FREE_PCT_HIGH;
+    if tight && current > floor {
+        let step = if pressure >= PRESSURE_CRITICAL { step * 2 } else { step };
+        BalloonMove::Shrink(current.saturating_sub(step).max(floor) & !(MIB - 1))
+    } else if roomy && current < full {
+        BalloonMove::Grow((current + step).min(full) & !(MIB - 1))
+    } else {
+        BalloonMove::Hold
+    }
 }
 
 fn state_name(state: VZVirtualMachineState) -> &'static str {
@@ -664,12 +731,13 @@ impl Controller {
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.5, true, &block) };
     }
 
-    /// Give memory back to macOS while it is short of memory, using the guest's balloon
+    /// Give memory back to macOS as it runs short, a step at a time, using the guest's balloon
     /// driver; otherwise a guest holds on to everything it has touched, mostly as disk cache.
+    /// The guest gets its memory back, also a step at a time, once macOS has room again.
     fn start_memory_watch(&self) {
         const TICK_SECS: f64 = 5.0;
-        /// How long the host must stay calm before the guest gets its memory back.
-        const CALM_TICKS: u32 = 12;
+        /// How long the host must stay roomy before each step of memory goes back to the guest.
+        const CALM_TICKS: u32 = 3;
         let this = self.retain();
         let block = RcBlock::new(move |_timer| {
             if this.state() != VZVirtualMachineState::Running {
@@ -682,27 +750,32 @@ impl Controller {
                 return;
             };
             let full = this.ivars().bundle.config.memory_mib << 20;
-            let floor = full.min(1 << 30);
-            let target = match host_memory_pressure() {
-                PRESSURE_CRITICAL => (full / 4).max(floor),
-                PRESSURE_WARN => (full / 2).max(floor),
-                _ => full,
-            } & !((1 << 20) - 1);
             let current = unsafe { balloon.targetVirtualMachineMemorySize() };
+            let free_pct = host_free_percent();
             let calm = &this.ivars().calm_ticks;
-            if target < current {
-                calm.set(0);
-                status(&format!("macOS is low on memory; asking the guest to shrink to {} MiB", target >> 20));
-            } else if target > current {
-                calm.set(calm.get() + 1);
-                if calm.get() < CALM_TICKS {
+            let target = match balloon_move(full, current, free_pct, host_memory_pressure()) {
+                BalloonMove::Shrink(target) => {
+                    calm.set(0);
+                    status(&format!(
+                        "macOS has {free_pct}% memory free; asking the guest to shrink to {} MiB",
+                        target >> 20
+                    ));
+                    target
+                }
+                BalloonMove::Grow(target) => {
+                    calm.set(calm.get() + 1);
+                    if calm.get() < CALM_TICKS {
+                        return;
+                    }
+                    calm.set(0);
+                    status(&format!("macOS has {free_pct}% memory free; the guest can grow to {} MiB", target >> 20));
+                    target
+                }
+                BalloonMove::Hold => {
+                    calm.set(0);
                     return;
                 }
-                calm.set(0);
-                status(&format!("memory pressure has eased; the guest can grow to {} MiB", target >> 20));
-            } else {
-                return;
-            }
+            };
             unsafe { balloon.setTargetVirtualMachineMemorySize(target) };
         });
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK_SECS, true, &block) };
@@ -803,6 +876,11 @@ impl Controller {
     /// Show how to leave full screen for a few seconds, then fade the hint out.
     fn show_full_screen_hint(&self) {
         let (Some(hint), Some(view)) = (self.ivars().hint.get(), self.ivars().view.get()) else { return };
+        if let Some(label) = hint.contentView().and_then(|v| v.downcast::<NSTextField>().ok()) {
+            label.setStringValue(&ns_str(&full_screen_hint_text(self.capturing_keys())));
+            label.sizeToFit();
+            hint.sizeToFit();
+        }
         let bounds = view.bounds();
         let size = hint.frame().size;
         hint.setFrameOrigin(NSPoint::new(
@@ -845,6 +923,10 @@ impl Controller {
             unsafe { view.setCapturesSystemKeys(!view.capturesSystemKeys()) };
         }
         self.enforce_full_screen_options();
+        // The way out of full screen just changed, so say what it is now.
+        if self.is_full_screen() {
+            self.show_full_screen_hint();
+        }
     }
 
     fn toggle_full_screen(&self) {
@@ -977,5 +1059,42 @@ impl Controller {
         ));
         main.addItem(&submenu("Window", vec![item("Minimize", Some(sel!(performMiniaturize:)), "m", cmd, false)]));
         NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn holds_while_macos_has_room() {
+        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, 1), BalloonMove::Hold);
+        // Between the thresholds nothing moves either way.
+        assert_eq!(balloon_move(8 * GIB, 6 * GIB, 25, 1), BalloonMove::Hold);
+    }
+
+    #[test]
+    fn shrinks_in_steps_down_to_the_floor() {
+        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 10, 1), BalloonMove::Shrink(7 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, PRESSURE_WARN), BalloonMove::Shrink(7 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, PRESSURE_CRITICAL), BalloonMove::Shrink(6 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 2 * GIB + GIB / 2, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(2 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 2 * GIB, 5, PRESSURE_CRITICAL), BalloonMove::Hold);
+    }
+
+    #[test]
+    fn small_guests_keep_at_least_a_gigabyte() {
+        assert_eq!(balloon_move(2 * GIB, 2 * GIB, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(GIB + GIB / 2));
+        assert_eq!(balloon_move(2 * GIB, GIB + GIB / 2, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(GIB));
+        assert_eq!(balloon_move(GIB, GIB, 5, PRESSURE_CRITICAL), BalloonMove::Hold);
+    }
+
+    #[test]
+    fn grows_back_in_steps() {
+        assert_eq!(balloon_move(8 * GIB, 2 * GIB, 40, 1), BalloonMove::Grow(3 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 7 * GIB + GIB / 2, 40, 1), BalloonMove::Grow(8 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 6 * GIB, 40, PRESSURE_WARN), BalloonMove::Shrink(5 * GIB));
     }
 }

@@ -40,6 +40,9 @@ get near-native speed with no QEMU and no kernel extensions. The interface is bu
 - **Instant clones** that share disk space until they diverge.
 - **Settings** for CPUs, memory, display, networking, shared folders, sound, microphone,
   clipboard sharing, Rosetta and nested virtualization.
+- **In-app updates**: when a new release is out on GitHub, the library window offers to
+  install it and restart, with running VMs left running. It asks GitHub's public releases
+  API and sends nothing about you or your VMs.
 - **Isolation**: each VM runs in its own process, so a crashing guest can't take down the app
   or other VMs, and VMs keep running if you quit the app.
 

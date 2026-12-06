@@ -16,6 +16,7 @@ mod machine;
 mod macos;
 mod manager;
 mod runner;
+mod update;
 mod util;
 
 use anyhow::{Context, Result, anyhow, bail};

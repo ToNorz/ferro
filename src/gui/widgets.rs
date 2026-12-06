@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 use super::{Banner, FerroApp};
 use crate::manager::Status;
+use crate::update::Release;
 
 /// A titled group of setting rows, drawn as a card.
 pub fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
@@ -137,6 +138,56 @@ impl FerroApp {
                     cx.notify();
                 },
             )))
+    }
+
+    /// A notice that a newer Ferro is out, offering to install it (or, when this copy can't
+    /// replace itself, linking to the release page).
+    pub fn render_release(&self, release: Release, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let color = cx.theme().primary;
+        let (updating, self_update) = (self.updating, FerroApp::can_self_update());
+        h_flex()
+            .mx_6()
+            .mt_4()
+            .px_4()
+            .py_2()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(color.opacity(0.4))
+            .bg(color.opacity(0.1))
+            .child(Icon::new(IconName::ArrowDown).flex_shrink_0().text_color(color))
+            .child(div().flex_1().min_w_0().text_sm().child(if updating {
+                format!("Updating to Ferro {}… Ferro restarts when it's done.", release.version())
+            } else {
+                format!("Ferro {} is available. You have {}.", release.version(), env!("CARGO_PKG_VERSION"))
+            }))
+            .child(
+                Button::new("open-release")
+                    .small()
+                    .when(self_update, |b| b.ghost())
+                    .when(!self_update, |b| b.primary())
+                    .label("Release Notes")
+                    .on_click(cx.listener(|this, _, _, _| this.open_release())),
+            )
+            .when(self_update, |row| {
+                row.child(
+                    Button::new("install-update")
+                        .small()
+                        .primary()
+                        .label(if updating { "Updating…" } else { "Update Now" })
+                        .disabled(updating)
+                        .on_click(cx.listener(|this, _, window, cx| this.install_update(window, cx))),
+                )
+            })
+            .when(!updating, |row| {
+                row.child(
+                    Button::new("dismiss-release")
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_release(cx))),
+                )
+            })
     }
 
     pub fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

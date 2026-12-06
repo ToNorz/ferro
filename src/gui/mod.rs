@@ -28,10 +28,13 @@ use crate::config::{GuestOs, VmConfig};
 use crate::macos::{Report, parse_report};
 use crate::manager::{self, Status};
 use crate::runner::ControlSignal;
+use crate::update;
 
 actions!(ferro, [Quit, NewVm]);
 
 pub fn run() {
+    // Remove the copy of Ferro the last update replaced, if nothing still runs from it.
+    std::thread::spawn(update::clean_up);
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx: &mut App| {
         gpui_kit::init(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-n", NewVm, None)]);
@@ -145,6 +148,12 @@ pub struct FerroApp {
     launches: Vec<Launch>,
     rosetta_install: Option<Child>,
     pub banner: Option<Banner>,
+    /// A newer release of Ferro on GitHub, shown until dismissed.
+    pub new_release: Option<update::Release>,
+    /// The release whose notice was dismissed, so the daily check doesn't bring it back.
+    dismissed_release: Option<String>,
+    /// Whether that release is downloading and installing.
+    pub updating: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -175,6 +184,29 @@ impl FerroApp {
         })
         .detach();
 
+        // Look for a newer release now and then once a day.
+        cx.spawn(async move |this, cx| {
+            loop {
+                match cx.background_executor().spawn(async { update::check() }).await {
+                    Ok(Some(release)) => {
+                        let shown = this.update(cx, |this, cx| {
+                            if this.dismissed_release.as_deref() != Some(release.tag_name.as_str()) {
+                                this.new_release = Some(release);
+                                cx.notify();
+                            }
+                        });
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("checking for updates: {e:#}"),
+                }
+                cx.background_executor().timer(Duration::from_secs(24 * 60 * 60)).await;
+            }
+        })
+        .detach();
+
         let mut app = FerroApp {
             focus,
             vms: Vec::new(),
@@ -185,6 +217,9 @@ impl FerroApp {
             launches: Vec::new(),
             rosetta_install: None,
             banner: None,
+            new_release: None,
+            dismissed_release: None,
+            updating: false,
             _subscriptions: vec![appearance],
         };
         app.reload();
@@ -495,6 +530,59 @@ impl FerroApp {
         cx.notify();
     }
 
+    pub fn open_release(&mut self) {
+        if let Some(release) = &self.new_release {
+            let _ = std::process::Command::new("open").arg(&release.html_url).spawn();
+        }
+    }
+
+    /// Whether this copy of Ferro can update itself; if not, the notice links to the release.
+    pub fn can_self_update() -> bool {
+        update::installed_app().is_some()
+    }
+
+    /// Ask, then download the new release, swap it in for this app and relaunch.
+    pub fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(release), Some(app)) = (self.new_release.clone(), update::installed_app()) else { return };
+        if let Some(job) = self.jobs.first() {
+            self.error(format!("Wait for macOS to finish installing on {} before updating Ferro.", job.name), cx);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("Update to Ferro {}?", release.version()),
+            Some("Ferro will download the update and restart. Running VMs keep running."),
+            &["Update", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.updating = true;
+                cx.notify();
+            });
+            let result = cx
+                .background_executor()
+                .spawn(async move { update::install(&release, &app).and_then(|()| update::relaunch_when_done(&app)) })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(e) => {
+                    this.updating = false;
+                    this.error(format!("Couldn't update Ferro: {e:#}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn dismiss_release(&mut self, cx: &mut Context<Self>) {
+        self.dismissed_release = self.new_release.take().map(|r| r.tag_name);
+        cx.notify();
+    }
+
     pub fn host_summary() -> String {
         format!(
             "{} CPUs · {} RAM",
@@ -535,6 +623,7 @@ impl Render for FerroApp {
                     .flex_1()
                     .h_full()
                     .min_w_0()
+                    .children(self.new_release.clone().map(|r| self.render_release(r, cx)))
                     .children(self.banner.clone().map(|b| self.render_banner(b, cx)))
                     .child(div().flex_1().min_h_0().child(content)),
             )

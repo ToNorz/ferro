@@ -8,6 +8,27 @@ out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- In-app updates: the library window checks GitHub for a newer release when it opens and
+  once a day after that. **Update Now** downloads it, checks it against the release's
+  SHA256SUMS and code signature, swaps it in for the installed Ferro.app and restarts.
+  Running VMs keep running. Copies Ferro can't replace (run from a disk image, or from a
+  folder you can't write to) link to the release page instead. Dismissing the notice
+  hides that release until the app is opened again.
+
+### Changed
+
+- VMs hand memory back to macOS sooner and more gently. Ferro now starts taking memory from
+  a running guest once macOS has less than 20% of its memory free, instead of waiting for a
+  memory pressure warning, and moves an eighth of the VM's memory at a time instead of
+  jumping straight to a half or a quarter. The guest gets memory back the same way once
+  macOS has 35% free again. A guest never goes below a quarter of its memory, or 1 GB.
+- The full screen hint matches Capture System Keys: with it off, it shows ⌃⌘F; with it on,
+  it says to swipe between spaces with three fingers (or four, following the trackpad
+  setting), or to move the pointer to the top of the screen if swiping is turned off.
+  Turning Capture System Keys on or off in full screen shows the hint again.
+
 ## [0.1.1] - 2026-12-06
 
 ### Changed
