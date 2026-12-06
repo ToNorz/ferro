@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Ferro app icon">
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#F0592A"/>
+  <g transform="translate(374.19 276.57) scale(1.43554)">
+    <path d="M0 0H42L56 14V56H0Z M0 68H42L56 82V124H0Z M0 136H42L56 150V192H0Z M0 204H42L56 218V260H0Z M0 272H42L56 286V328H0Z M68 0H110L124 14V56H68Z M136 0H178L192 14V56H136Z" fill="#14110F"/>
+    <path d="M68 136H110L124 150V192H68Z" fill="#EDE7DF"/>
+    <path d="M137 137H178L191 150V191H137Z" fill="none" stroke="#14110F" stroke-width="3" stroke-dasharray="6 4"/>
+  </g>
+</svg>

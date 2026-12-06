@@ -1,0 +1,31 @@
+[package]
+name = "ferro"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A fast, native virtual machine app for Apple Silicon Macs, built on Virtualization.framework"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["virtualization", "vm", "macos", "apple-silicon", "hypervisor"]
+categories = ["virtualization", "gui"]
+# An app, not a library: releases ship as Ferro.app on GitHub, not on crates.io.
+publish = false
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-virtualization = "0.3.2"
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+libc = "0.2"
+flate2 = "1"
+signal-hook = "0.4"
+# GPUI (Zed's UI framework) + the gpui-component widget library, via gpui-kit.
+# Pinned to 0.11 / gpui-pre 0.3.14: 0.12 needs a newer rustc than Homebrew's 1.99.
+gpui-kit = "=0.11.0"
+# Compile Metal shaders at runtime so building doesn't require full Xcode.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["runtime_shaders"] }

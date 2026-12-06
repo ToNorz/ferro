@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ferro version
+      description: Run `ferro --version`, or check the release you downloaded.
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: MacBook Air M2, macOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: guest
+    attributes:
+      label: Guest OS and ISO
+      placeholder: Ubuntu 24.04.1 desktop arm64
+  - type: textarea
+    id: log
+    attributes:
+      label: run.log
+      description: From the VM's bundle (VM page → Show in Finder). Remove anything private.
+      render: text

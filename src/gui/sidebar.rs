@@ -1,0 +1,149 @@
+//! The VM list on the left of the window.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::widgets::{icon_tile, status_color, status_dot};
+use super::{FerroApp, Page};
+
+impl FerroApp {
+    pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let job_names: Vec<String> = self.jobs.iter().map(|j| j.name.clone()).collect();
+
+        let vm_rows = self.vms.iter().filter(|vm| !job_names.contains(&vm.name)).map(|vm| {
+            let name = vm.name.clone();
+            let selected = self.page == Page::Vm(name.clone());
+            let status = vm.status;
+            self.sidebar_row(
+                &name,
+                FerroApp::os_icon(vm.config.os),
+                status_color(status, cx),
+                status.label().to_string(),
+                selected,
+                Page::Vm(name.clone()),
+                cx,
+            )
+        });
+        let mut rows: Vec<AnyElement> = vm_rows.collect();
+        let job_rows = self.jobs.iter().map(|job| {
+            let state = job.state.lock().unwrap().clone();
+            let (color, label) = match (&state.error, state.progress) {
+                (Some(_), _) => (theme.danger, "Install failed".to_string()),
+                (None, Some(p)) => (theme.info, format!("Installing… {p:.0}%")),
+                (None, None) => (theme.info, "Installing…".to_string()),
+            };
+            let selected = self.page == Page::Job(job.name.clone());
+            self.sidebar_row(&job.name, IconName::Frame, color, label, selected, Page::Job(job.name.clone()), cx)
+        });
+        rows.extend(job_rows);
+
+        v_flex()
+            .w(px(260.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                // Leaves room for the traffic lights in the transparent title bar.
+                h_flex()
+                    .h(px(52.))
+                    .pl(px(88.))
+                    .pr_3()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_baseline()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Ferro"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    )
+                    .child(
+                        Button::new("sidebar-new")
+                            .icon(IconName::Plus)
+                            .ghost()
+                            .small()
+                            .tooltip("New Virtual Machine (⌘N)")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_new(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .pt_2()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("VIRTUAL MACHINES"),
+            )
+            .child(
+                v_flex()
+                    .id("vm-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .gap_0p5()
+                    .children(rows)
+                    .when(self.vms.is_empty() && self.jobs.is_empty(), |d| {
+                        d.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("None yet"))
+                    }),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("This Mac: {}", FerroApp::host_summary())),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sidebar_row(
+        &self,
+        name: &str,
+        icon: IconName,
+        dot: Hsla,
+        status: String,
+        selected: bool,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        h_flex()
+            .id(SharedString::from(format!("row-{name}")))
+            .px_2()
+            .py_1p5()
+            .gap_2p5()
+            .rounded_md()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(theme.sidebar_accent))
+            .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent.opacity(0.5))))
+            .child(icon_tile(icon, 30., cx))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.to_string()))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(status_dot(dot))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.select(page.clone(), cx)))
+            .into_any_element()
+    }
+}
