@@ -8,6 +8,20 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+### Changed
+
+- VMs show the Linux or Apple logo for their guest OS, in the sidebar, on the VM page and
+  when choosing an OS for a new VM. The Ferro mark appears in the sidebar and on the
+  empty library screen.
+- The VM and New Virtual Machine pages keep their settings in a centered column instead of
+  stretching across wide windows. The status pill takes the status color, and a running VM
+  shows a clearer note that setting changes apply on its next start.
+- **Show in Finder** moved from the VM page's header to its Files section.
+- Hints and messages say more plainly what each setting does. Creating a Linux VM without
+  an installer ISO now says to attach one before starting it.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
@@ -81,7 +95,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/tonorz/ferro/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tonorz/ferro/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/tonorz/ferro/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tonorz/ferro/releases/tag/v0.1.0
