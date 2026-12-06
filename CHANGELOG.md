@@ -8,6 +8,8 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - In-app updates: the library window checks GitHub for a newer release when it opens and
@@ -15,7 +17,8 @@ out under **Changed**.
   SHA256SUMS and code signature, swaps it in for the installed Ferro.app and restarts.
   Running VMs keep running. Copies Ferro can't replace (run from a disk image, or from a
   folder you can't write to) link to the release page instead. Dismissing the notice
-  hides that release until the app is opened again.
+  hides that release until the app is opened again. Ferro 0.1.x can't update itself, so
+  download this release by hand; updates after it install from the app.
 
 ### Changed
 
@@ -78,6 +81,7 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tonorz/ferro/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/tonorz/ferro/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tonorz/ferro/releases/tag/v0.1.0
