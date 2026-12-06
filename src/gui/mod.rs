@@ -11,6 +11,7 @@ mod detail;
 mod sidebar;
 mod widgets;
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::Child;
@@ -19,7 +20,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{ActiveTheme, Theme, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -32,10 +33,36 @@ use crate::update;
 
 actions!(ferro, [Quit, NewVm]);
 
+pub const LINUX_LOGO: &str = "ferro/linux.svg";
+pub const APPLE_LOGO: &str = "ferro/apple.svg";
+/// The Ferro mark in two layers, so each can take its own color.
+pub const MARK: &str = "ferro/mark.svg";
+pub const MARK_ACCENT: &str = "ferro/mark-accent.svg";
+
+/// gpui-kit's icons plus Ferro's own artwork.
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let data: &'static [u8] = match path {
+            LINUX_LOGO => include_bytes!("../../assets/os/linux.svg"),
+            APPLE_LOGO => include_bytes!("../../assets/os/apple.svg"),
+            MARK => include_bytes!("../../assets/logo/ferro-mark-base.svg"),
+            MARK_ACCENT => include_bytes!("../../assets/logo/ferro-mark-accent.svg"),
+            _ => return gpui_kit::assets::Assets.load(path),
+        };
+        Ok(Some(Cow::Borrowed(data)))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
 pub fn run() {
     // Remove the copy of Ferro the last update replaced, if nothing still runs from it.
     std::thread::spawn(update::clean_up);
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx: &mut App| {
+    gpui_kit::application().with_assets(Assets).run(|cx: &mut App| {
         gpui_kit::init(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-n", NewVm, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -357,7 +384,7 @@ impl FerroApp {
         let result = manager::clone(name);
         if let Some(new) = self.report(&format!("Couldn't clone {name}"), result, cx) {
             self.page = Page::Vm(new.clone());
-            self.info(format!("Cloned {name} as {new}. Clones share disk space until they diverge."), cx);
+            self.info(format!("Cloned {name} as {new}."), cx);
         }
     }
 
@@ -591,11 +618,11 @@ impl FerroApp {
         )
     }
 
-    pub fn os_icon(os: GuestOs) -> gpui_kit::component::IconName {
-        match os {
-            GuestOs::Linux => gpui_kit::component::IconName::SquareTerminal,
-            GuestOs::Macos => gpui_kit::component::IconName::Frame,
-        }
+    pub fn os_icon(os: GuestOs) -> Icon {
+        Icon::empty().path(match os {
+            GuestOs::Linux => LINUX_LOGO,
+            GuestOs::Macos => APPLE_LOGO,
+        })
     }
 }
 

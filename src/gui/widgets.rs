@@ -6,9 +6,19 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_f
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Banner, FerroApp};
+use super::{APPLE_LOGO, Banner, FerroApp, MARK, MARK_ACCENT};
 use crate::manager::Status;
 use crate::update::Release;
+
+/// A scrolling page whose content sits in a centered column, so rows don't stretch
+/// across wide windows.
+pub fn page(id: impl Into<SharedString>, children: Vec<AnyElement>) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(id.into()))
+        .size_full()
+        .overflow_y_scroll()
+        .child(v_flex().w_full().max_w(px(780.)).mx_auto().px_8().pt_6().pb_12().gap_6().children(children))
+}
 
 /// A titled group of setting rows, drawn as a card.
 pub fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
@@ -22,11 +32,17 @@ pub fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement
                 .text_color(cx.theme().muted_foreground)
                 .child(title.to_uppercase()),
         )
-        .child(v_flex().rounded_lg().border_1().border_color(cx.theme().border).bg(cx.theme().group_box).children(
-            rows.into_iter().enumerate().map(move |(i, row)| {
-                div().when(i + 1 < count, |d| d.border_b_1().border_color(cx.theme().border)).child(row)
-            }),
-        ))
+        .child(
+            v_flex()
+                .overflow_hidden()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().group_box)
+                .children(rows.into_iter().enumerate().map(move |(i, row)| {
+                    div().when(i + 1 < count, |d| d.border_b_1().border_color(cx.theme().border)).child(row)
+                })),
+        )
 }
 
 /// One row in a section: a label (and optional hint) on the left, a control on the right.
@@ -97,19 +113,53 @@ pub fn status_dot(color: Hsla) -> impl IntoElement + use<> {
     div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)
 }
 
-/// A rounded tile holding an icon, used for the OS badge.
-pub fn icon_tile(icon: IconName, size: f32, cx: &App) -> impl IntoElement + use<> {
+/// A VM's status as a pill tinted with its color.
+pub fn status_pill(status: Status, label: String, cx: &App) -> impl IntoElement + use<> {
+    let color = status_color(status, cx);
+    h_flex()
+        .flex_shrink_0()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(color.opacity(0.35))
+        .bg(color.opacity(0.1))
+        .child(status_dot(color))
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
+}
+
+/// A rounded tile holding an icon, used for the OS logo.
+pub fn icon_tile(icon: Icon, size: f32, cx: &App) -> impl IntoElement + use<> {
     div()
         .size(px(size))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_lg()
+        .rounded(px(size * 0.24))
         .bg(cx.theme().secondary)
         .border_1()
         .border_color(cx.theme().border)
-        .child(Icon::new(icon).size(px(size * 0.5)).text_color(cx.theme().foreground))
+        .child(icon.size(px(size * 0.52)).text_color(cx.theme().foreground))
+}
+
+/// The Ferro app icon: the mark on an orange rounded square, drawn like
+/// `assets/icon/ferro-icon-small.svg`.
+pub fn app_icon(size: f32) -> impl IntoElement + use<> {
+    let (h, w) = (size * 0.572, size * 0.572 * 192. / 328.);
+    let layer = |path: &'static str, color: u32| {
+        Icon::empty().path(path).absolute().top_0().left_0().w(px(w)).h(px(h)).text_color(rgb(color))
+    };
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size * 0.225))
+        .bg(rgb(0xF0592A))
+        .child(div().relative().w(px(w)).h(px(h)).child(layer(MARK, 0x14110F)).child(layer(MARK_ACCENT, 0xEDE7DF)))
 }
 
 impl FerroApp {
@@ -195,17 +245,18 @@ impl FerroApp {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_3()
-            .child(Icon::new(IconName::Inbox).size(px(44.)).text_color(cx.theme().muted_foreground))
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("No virtual machines yet"))
+            .gap_2()
+            .child(app_icon(72.))
+            .child(div().mt_3().text_xl().font_weight(FontWeight::SEMIBOLD).child("No virtual machines"))
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Create one from a Linux installer ISO or a macOS restore image."),
+                    .child("Install Linux from an ARM64 ISO, or macOS from an Apple restore image."),
             )
             .child(
                 Button::new("empty-new")
+                    .mt_3()
                     .primary()
                     .icon(IconName::Plus)
                     .label("New Virtual Machine")
@@ -224,32 +275,40 @@ impl FerroApp {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_4()
+            .gap_3()
             .px_12()
-            .child(icon_tile(IconName::Frame, 64., cx))
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(format!("Installing macOS on {name}")))
+            .child(icon_tile(Icon::empty().path(APPLE_LOGO), 64., cx))
+            .child(
+                div().mt_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(format!("Installing macOS on {name}")),
+            )
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(if failed {
-                "Installation failed".to_string()
+                "The installation failed".to_string()
             } else {
                 state.phase.clone()
             }))
             .when(!failed, |d| {
                 d.child(
                     v_flex()
+                        .mt_2()
                         .w(px(420.))
-                        .gap_1()
+                        .gap_1p5()
                         .child(Progress::new("install-progress").value(state.progress.unwrap_or(0.)))
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(state.progress.map(|p| format!("{p:.1}%")).unwrap_or_else(|| "Working…".into())),
+                                .child(state.progress.map(|p| format!("{p:.1}%")).unwrap_or_default()),
                         ),
                 )
             })
-            .children(state.error.map(|e| div().max_w(px(560.)).text_sm().text_color(cx.theme().danger).child(e)))
+            .children(
+                state
+                    .error
+                    .map(|e| div().max_w(px(560.)).text_sm().text_center().text_color(cx.theme().danger).child(e)),
+            )
             .child(
                 Button::new("cancel-job")
+                    .mt_2()
                     .label(if failed { "Dismiss" } else { "Cancel Installation" })
                     .when(!failed, |b| b.danger())
                     .on_click(cx.listener(move |this, _, _, cx| this.cancel_job(&name, cx))),

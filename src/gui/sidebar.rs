@@ -1,12 +1,13 @@
 //! The VM list on the left of the window.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::widgets::{icon_tile, status_color, status_dot};
+use super::widgets::{app_icon, icon_tile, status_color, status_dot};
 use super::{FerroApp, Page};
+use crate::config::GuestOs;
 
 impl FerroApp {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -36,7 +37,8 @@ impl FerroApp {
                 (None, None) => (theme.info, "Installing…".to_string()),
             };
             let selected = self.page == Page::Job(job.name.clone());
-            self.sidebar_row(&job.name, IconName::Frame, color, label, selected, Page::Job(job.name.clone()), cx)
+            let icon = FerroApp::os_icon(GuestOs::Macos);
+            self.sidebar_row(&job.name, icon, color, label, selected, Page::Job(job.name.clone()), cx)
         });
         rows.extend(job_rows);
 
@@ -56,8 +58,8 @@ impl FerroApp {
                     .justify_between()
                     .child(
                         h_flex()
-                            .gap_1p5()
-                            .items_baseline()
+                            .gap_2()
+                            .child(app_icon(18.))
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Ferro"))
                             .child(
                                 div()
@@ -79,7 +81,7 @@ impl FerroApp {
                 div()
                     .px_4()
                     .pt_2()
-                    .pb_1()
+                    .pb_1p5()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
@@ -95,7 +97,7 @@ impl FerroApp {
                     .gap_0p5()
                     .children(rows)
                     .when(self.vms.is_empty() && self.jobs.is_empty(), |d| {
-                        d.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("None yet"))
+                        d.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("None"))
                     }),
             )
             .child(
@@ -114,7 +116,7 @@ impl FerroApp {
     fn sidebar_row(
         &self,
         name: &str,
-        icon: IconName,
+        icon: Icon,
         dot: Hsla,
         status: String,
         selected: bool,
@@ -127,7 +129,7 @@ impl FerroApp {
             .px_2()
             .py_1p5()
             .gap_2p5()
-            .rounded_md()
+            .rounded_lg()
             .cursor_pointer()
             .when(selected, |d| d.bg(theme.sidebar_accent))
             .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent.opacity(0.5))))

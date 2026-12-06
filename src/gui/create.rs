@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::widgets::{section, setting_row, stepper};
+use super::widgets::{icon_tile, page, section, setting_row, stepper};
 use super::{FerroApp, Page};
 use crate::bundle;
 use crate::config::GuestOs;
@@ -69,13 +69,13 @@ impl FerroApp {
             .child(self.os_card(
                 GuestOs::Linux,
                 "Linux",
-                "Boot an ARM64 installer ISO: Ubuntu, Fedora, Debian, Alpine…",
+                "Any ARM64 installer ISO: Ubuntu, Fedora, Debian, Kali, Alpine",
                 cx,
             ))
             .child(self.os_card(
                 GuestOs::Macos,
                 "macOS",
-                "Install from Apple's restore image (downloaded for you)",
+                "Apple's restore image. Ferro downloads the latest for this Mac",
                 cx,
             ));
 
@@ -116,11 +116,9 @@ impl FerroApp {
         let image_name = f.image.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         let (image_label, image_hint) = match (macos, &image_name) {
             (false, Some(n)) => ("Installer ISO", n.clone()),
-            (false, None) => ("Installer ISO", "Optional — you can attach one later".to_string()),
+            (false, None) => ("Installer ISO", "Optional. You can attach one later".to_string()),
             (true, Some(n)) => ("Restore image", n.clone()),
-            (true, None) => {
-                ("Restore image", "The latest macOS for this Mac will be downloaded (about 15 GB)".to_string())
-            }
+            (true, None) => ("Restore image", "Downloads the latest macOS this Mac supports, about 15 GB".to_string()),
         };
         let image_controls = h_flex()
             .gap_2()
@@ -148,38 +146,29 @@ impl FerroApp {
                 )
             });
 
-        v_flex()
-            .id("create")
-            .size_full()
-            .overflow_y_scroll()
-            .px_8()
-            .pt_6()
-            .pb_10()
-            .gap_6()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("New Virtual Machine"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("VMs run on Apple's built-in hypervisor at near-native speed. Guests must be ARM64."),
-                    ),
-            )
-            .child(os_choice)
-            .child(section("Name", vec![setting_row("Name", None, div().w(px(280.)).child(Input::new(&f.name)), cx)], cx))
-            .child(section(
+        let children = vec![
+            v_flex()
+                .gap_1()
+                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("New Virtual Machine"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Guests run on Apple's Virtualization framework and must be built for ARM64."),
+                )
+                .into_any_element(),
+            os_choice.into_any_element(),
+            section("Name", vec![setting_row("Name", None, div().w(px(280.)).child(Input::new(&f.name)), cx)], cx)
+                .into_any_element(),
+            section(
                 "Resources",
                 vec![
                     setting_row("Processors", Some(format!("This Mac has {host_cpus}")), cpus, cx),
-                    setting_row("Memory", Some(format!("This Mac has {host_gib} GB; up to {max_gib} GB leaves enough for macOS")), memory, cx),
+                    setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
                     setting_row(
                         "Disk",
                         Some(format!(
-                            "Any size from {} to {} GB; space is only used as the guest writes data. {} free on this Mac",
-                            manager::MIN_DISK_GIB,
-                            manager::MAX_DISK_GIB,
+                            "Grows only as the guest writes. {} free on this Mac",
                             format_size(bundle::free_space())
                         )),
                         disk,
@@ -187,35 +176,38 @@ impl FerroApp {
                     ),
                 ],
                 cx,
-            ))
-            .child(section("Installer", vec![setting_row(image_label, Some(image_hint), image_controls, cx)], cx))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(Button::new("cancel-new").ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                        let page = this.vms.first().map(|v| Page::Vm(v.name.clone())).unwrap_or(Page::Empty);
-                        this.select(page, cx);
-                    })))
-                    .child(
-                        Button::new("create-vm")
-                            .primary()
-                            .label(if macos { "Download & Install" } else { "Create" })
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_new(cx))),
-                    ),
             )
+            .into_any_element(),
+            section("Installer", vec![setting_row(image_label, Some(image_hint), image_controls, cx)], cx)
+                .into_any_element(),
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(Button::new("cancel-new").ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    let page = this.vms.first().map(|v| Page::Vm(v.name.clone())).unwrap_or(Page::Empty);
+                    this.select(page, cx);
+                })))
+                .child(
+                    Button::new("create-vm")
+                        .primary()
+                        .label(if macos { "Download & Install" } else { "Create" })
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_new(cx))),
+                )
+                .into_any_element(),
+        ];
+        page("create", children)
     }
 
     fn os_card(&self, os: GuestOs, title: &str, blurb: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = self.form.os == os;
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         v_flex()
             .id(SharedString::from(format!("os-{title}")))
             // min_w_0 lets the two cards share the row instead of overflowing it.
             .flex_1()
             .min_w_0()
             .p_4()
-            .gap_2()
+            .gap_3()
             .rounded_lg()
             .cursor_pointer()
             .border_1()
@@ -223,13 +215,11 @@ impl FerroApp {
             .when(!selected, |d| d.border_color(theme.border).hover(|s| s.bg(theme.secondary)))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(Icon::new(FerroApp::os_icon(os)).size(px(18.)))
+                    .gap_3()
+                    .child(icon_tile(FerroApp::os_icon(os), 36., cx))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
-                    .when(selected, |d| {
-                        d.child(div().flex_1())
-                            .child(Icon::new(IconName::CircleCheck).small().text_color(theme.primary))
-                    }),
+                    .child(div().flex_1())
+                    .when(selected, |d| d.child(Icon::new(IconName::CircleCheck).text_color(theme.primary))),
             )
             .child(div().text_sm().text_color(theme.muted_foreground).child(blurb.to_string()))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -257,11 +247,19 @@ impl FerroApp {
         let (cpus, memory_mib, disk_bytes, image) = (f.cpus, f.memory_gib * 1024, disk_gib << 30, f.image.clone());
         match f.os {
             GuestOs::Linux => {
+                let has_iso = image.is_some();
                 let result =
                     manager::create_linux(NewLinuxVm { name: name.clone(), cpus, memory_mib, disk_bytes, iso: image });
                 if self.report("Couldn't create the VM", result, cx).is_some() {
                     self.page = Page::Vm(name.clone());
-                    self.info(format!("Created {name}. Press Start to boot the installer."), cx);
+                    self.info(
+                        if has_iso {
+                            format!("Created {name}. Press Start to boot the installer.")
+                        } else {
+                            format!("Created {name}. Attach an installer ISO under Boot, then press Start.")
+                        },
+                        cx,
+                    );
                 }
             }
             GuestOs::Macos => {

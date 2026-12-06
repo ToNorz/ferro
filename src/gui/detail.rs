@@ -3,11 +3,11 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::widgets::{icon_tile, section, setting_row, status_color, status_dot, stepper};
+use super::widgets::{icon_tile, page, section, setting_row, status_pill, stepper};
 use super::{FerroApp, VmRow};
 use crate::config::{GuestOs, NetworkMode};
 use crate::machine::{self, LINUX_SHARE_TAG, ROSETTA_TAG};
@@ -17,29 +17,33 @@ use crate::util::{format_size, format_time};
 
 impl FerroApp {
     pub fn render_detail(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let running = vm.status.is_running();
-        v_flex()
-            // Per-VM id so each VM page keeps its own scroll position.
-            .id(SharedString::from(format!("detail-{}", vm.name)))
-            .size_full()
-            .overflow_y_scroll()
-            .px_8()
-            .pt_6()
-            .pb_10()
-            .gap_6()
-            .child(self.render_header(vm, cx))
-            .when(running, |d| {
-                d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                    "This VM is running in its own window. Setting changes take effect the next time it starts.",
-                ))
-            })
-            .child(self.hardware_section(vm, cx))
-            .when(vm.config.os == GuestOs::Linux, |d| d.child(self.boot_section(vm, cx)))
-            .child(self.network_section(vm, cx))
-            .child(self.snapshots_section(vm, cx))
-            .child(self.shares_section(vm, cx))
-            .child(self.integration_section(vm, cx))
-            .child(self.location_section(vm, cx))
+        let mut children = vec![self.render_header(vm, cx).into_any_element()];
+        if vm.status.is_running() {
+            children.push(
+                h_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(cx.theme().secondary)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::Info).flex_shrink_0())
+                    .child("Running in its own window. Changes here apply the next time it starts.")
+                    .into_any_element(),
+            );
+        }
+        children.push(self.hardware_section(vm, cx).into_any_element());
+        if vm.config.os == GuestOs::Linux {
+            children.push(self.boot_section(vm, cx).into_any_element());
+        }
+        children.push(self.network_section(vm, cx).into_any_element());
+        children.push(self.snapshots_section(vm, cx).into_any_element());
+        children.push(self.shares_section(vm, cx).into_any_element());
+        children.push(self.integration_section(vm, cx).into_any_element());
+        children.push(self.location_section(vm, cx).into_any_element());
+        // Per-VM id so each VM page keeps its own scroll position.
+        page(format!("detail-{}", vm.name), children)
     }
 
     fn render_header(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -51,8 +55,12 @@ impl FerroApp {
             format_size(c.memory_mib << 20),
             format_size(vm.disk_size)
         );
+        let status = match (vm.status, &vm.ip) {
+            (Status::Running(_), Some(ip)) => format!("Running · {ip}"),
+            (s, _) => s.label().to_string(),
+        };
         v_flex()
-            .gap_4()
+            .gap_5()
             .child(
                 h_flex()
                     .gap_4()
@@ -65,20 +73,7 @@ impl FerroApp {
                             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).truncate().child(vm.name.clone()))
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(subtitle)),
                     )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(status_dot(status_color(vm.status, cx)))
-                            .child(div().text_sm().child(match (vm.status, &vm.ip) {
-                                (Status::Running(_), Some(ip)) => format!("Running · {ip}"),
-                                (s, _) => s.label().to_string(),
-                            })),
-                    ),
+                    .child(status_pill(vm.status, status, cx)),
             )
             .child(self.render_actions(vm, cx))
     }
@@ -101,7 +96,7 @@ impl FerroApp {
                     Button::new("suspend")
                         .icon(IconName::Pause)
                         .label("Suspend")
-                        .tooltip("Save the VM's state to disk and stop it; Resume picks up where you left off")
+                        .tooltip("Save the VM's memory to disk and stop it. Resume picks up where it left off.")
                         .on_click(cx.listener(move |this, _, _, cx| this.control(&b, ControlSignal::Suspend, cx)))
                         .into_any_element(),
                 );
@@ -126,7 +121,7 @@ impl FerroApp {
                 primary.push(
                     Button::new("discard")
                         .label("Discard Saved State")
-                        .tooltip("Forget the suspended session and boot fresh next time")
+                        .tooltip("Throw away the suspended session. The VM boots fresh next time.")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = manager::discard_saved_state(&b);
                             this.report("Couldn't discard saved state", result, cx);
@@ -158,7 +153,7 @@ impl FerroApp {
         }
 
         let stopped = !vm.status.is_running();
-        let (a, b, c) = (name.clone(), name.clone(), name.clone());
+        let (a, c) = (name.clone(), name.clone());
         h_flex()
             .gap_2()
             .flex_wrap()
@@ -170,15 +165,8 @@ impl FerroApp {
                     .icon(IconName::Copy)
                     .label("Clone")
                     .disabled(!stopped || vm.status == Status::Incomplete)
-                    .tooltip("Instant copy-on-write copy")
+                    .tooltip("Copy this VM. The copy shares disk space with it until either one changes.")
                     .on_click(cx.listener(move |this, _, _, cx| this.clone_vm(&a, cx))),
-            )
-            .child(
-                Button::new("reveal")
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .label("Show in Finder")
-                    .on_click(cx.listener(move |this, _, _, _| this.reveal(&b))),
             )
             .child(
                 Button::new("delete")
@@ -216,7 +204,7 @@ impl FerroApp {
                     .small()
                     .label("Grow Disk")
                     .disabled(running)
-                    .tooltip("Make the disk bigger; then grow the partition inside the guest")
+                    .tooltip("Make the disk bigger, then grow the partition inside the guest")
                     .on_click(cx.listener(move |this, _, window, cx| this.resize_disk(&n3, window, cx))),
             );
         let display = h_flex().gap_1().children(DISPLAY_PRESETS.iter().map(|&(w, h)| {
@@ -237,25 +225,20 @@ impl FerroApp {
             "Hardware",
             vec![
                 setting_row("Processors", Some(format!("This Mac has {host_cpus}")), cpus, cx),
-                setting_row(
-                    "Memory",
-                    Some(format!("This Mac has {host_gib} GB; up to {max_gib} GB leaves enough for macOS")),
-                    memory,
-                    cx,
-                ),
+                setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
                 setting_row(
                     "Disk",
                     Some(format!(
-                        "{} · {} used on this Mac · {} free{}",
-                        format_size(vm.disk_size),
+                        "{} of {} used · {} free on this Mac{}",
                         format_size(vm.disk_usage),
+                        format_size(vm.disk_size),
                         format_size(crate::bundle::free_space()),
                         if running { " · shut down to grow it" } else { "" }
                     )),
                     disk,
                     cx,
                 ),
-                setting_row("Display", Some("The window also resizes the guest display".into()), display, cx),
+                setting_row("Display", Some("Size at startup. Resizing the window resizes it too".into()), display, cx),
             ],
             cx,
         )
@@ -264,12 +247,8 @@ impl FerroApp {
     fn boot_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = &vm.config;
         let (n1, n2) = (vm.name.clone(), vm.name.clone());
-        let iso_label = c
-            .iso
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "None".into());
+        let iso_label =
+            c.iso.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let iso_controls = h_flex()
             .gap_2()
             .child(
@@ -293,7 +272,11 @@ impl FerroApp {
             });
         let mut rows = vec![setting_row(
             "Installer ISO",
-            Some(format!("{iso_label} — attached as a USB drive; eject it after installing")),
+            Some(if c.iso.is_some() {
+                format!("{iso_label} · attached as a USB drive. Eject it once the install is done")
+            } else {
+                "None attached".to_string()
+            }),
             iso_controls,
             cx,
         )];
@@ -309,7 +292,7 @@ impl FerroApp {
         let nat = c.network == NetworkMode::Nat;
         let mut rows = vec![setting_row(
             "Networking",
-            Some("Shared NAT: the VM can reach the internet and this Mac".into()),
+            Some("Shared (NAT): reaches the internet and this Mac through macOS".into()),
             Switch::new("network").checked(nat).on_click(cx.listener(move |this, on: &bool, _, cx| {
                 let mode = if *on { NetworkMode::Nat } else { NetworkMode::None };
                 this.edit(&name, |c| c.network = mode, cx)
@@ -341,7 +324,10 @@ impl FerroApp {
                 let (id1, id2) = (s.id.clone(), s.id.clone());
                 setting_row(
                     &format_time(s.created_at),
-                    Some(if s.has_saved_state { "Resumes the suspended session" } else { "Disk and settings" }.into()),
+                    Some(
+                        if s.has_saved_state { "Disk, settings and suspended session" } else { "Disk and settings" }
+                            .into(),
+                    ),
                     h_flex()
                         .gap_2()
                         .child(
@@ -369,12 +355,12 @@ impl FerroApp {
             .collect();
         let name = vm.name.clone();
         rows.push(setting_row(
-            if vm.snapshots.is_empty() { "No snapshots" } else { "Take another" },
+            if vm.snapshots.is_empty() { "No snapshots" } else { "New snapshot" },
             Some(
                 if running {
-                    "Suspend or shut down the VM to take a snapshot"
+                    "Shut down or suspend the VM to take one"
                 } else {
-                    "Instant, and only uses space as the disk changes. Snapshotting a suspended VM keeps its session"
+                    "Saves the disk and settings, plus the session if suspended. Takes space only as the disk changes"
                 }
                 .into(),
             ),
@@ -439,7 +425,7 @@ impl FerroApp {
             GuestOs::Linux if !c.shared_folders.is_empty() => {
                 format!("In the guest: sudo mount -t virtiofs {LINUX_SHARE_TAG} /mnt")
             }
-            GuestOs::Linux => "Folders appear inside the guest via virtiofs".to_string(),
+            GuestOs::Linux => "Shared with the guest over virtiofs".to_string(),
             GuestOs::Macos => "Folders appear in the guest at /Volumes/My Shared Files".to_string(),
         };
         rows.push(setting_row(
@@ -476,7 +462,7 @@ impl FerroApp {
             setting_row("Sound", None, toggle("audio", c.audio, |c, v| c.audio = v, cx), cx),
             setting_row(
                 "Microphone",
-                Some("Let the VM hear this Mac's microphone".into()),
+                Some("Give the guest access to this Mac's microphone".into()),
                 toggle("mic", c.microphone, |c, v| c.microphone = v, cx),
                 cx,
             ),
@@ -484,7 +470,7 @@ impl FerroApp {
         if linux {
             rows.push(setting_row(
                 "Clipboard sharing",
-                Some("Needs spice-vdagent in the guest".into()),
+                Some("Needs spice-vdagent installed in the guest".into()),
                 toggle("clipboard", c.clipboard, |c, v| c.clipboard = v, cx),
                 cx,
             ));
@@ -506,7 +492,7 @@ impl FerroApp {
                 Some(if c.rosetta {
                     format!("Run x86_64 Linux programs. In the guest: mount -t virtiofs {ROSETTA_TAG} /mnt/rosetta, then register it with binfmt")
                 } else {
-                    "Run x86_64 Linux programs on Apple Silicon".to_string()
+                    "Run x86_64 Linux binaries in this ARM64 guest".to_string()
                 }),
                 control,
                 cx,
@@ -514,7 +500,7 @@ impl FerroApp {
             if unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() } {
                 rows.push(setting_row(
                     "Nested virtualization",
-                    Some("Run VMs inside this VM".into()),
+                    Some("Let this VM run VMs of its own".into()),
                     toggle("nested", c.nested_virtualization, |c, v| c.nested_virtualization = v, cx),
                     cx,
                 ));
@@ -524,12 +510,17 @@ impl FerroApp {
     }
 
     fn location_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let name = vm.name.clone();
         section(
             "Files",
             vec![setting_row(
-                "Bundle",
+                "Location",
                 Some(vm.path.display().to_string()),
-                div().text_xs().text_color(cx.theme().muted_foreground).child("disk.img · config.json · console.log"),
+                Button::new("reveal")
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label("Show in Finder")
+                    .on_click(cx.listener(move |this, _, _, _| this.reveal(&name))),
                 cx,
             )],
             cx,
