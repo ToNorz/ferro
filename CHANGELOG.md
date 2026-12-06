@@ -28,6 +28,9 @@ First public release.
   any larger size. Disks are sparse and only use space the guest writes.
 - A native window per VM that resizes the guest display to fit. Full screen hides the
   menu bar, title bar and Dock, and shows how to leave it (⌃⌘F).
+- Window shortcuts (⌃⌘F, ⌥⌘P, ⌥⌘Z, ⌥⌘S, ⌥⌘., ⌥⌘K) work while the guest has the keyboard.
+  Capture System Keys is off by default; while it's on, the menu bar can slide in during
+  full screen so the Machine menu stays reachable.
 - Linux guests render at one guest pixel per point, so installers and desktops are a
   readable size on Retina screens.
 - Memory ballooning: VMs give memory back to macOS while it is under memory pressure.

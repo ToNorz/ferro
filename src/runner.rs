@@ -328,6 +328,11 @@ define_class!(
             self.prompt_close();
             NSApplicationTerminateReply::TerminateCancel
         }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            self.enforce_full_screen_options();
+        }
     }
 
     unsafe impl NSWindowDelegate for Controller {
@@ -356,6 +361,7 @@ define_class!(
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
             self.fit_guest_display();
+            self.enforce_full_screen_options();
             self.show_full_screen_hint();
         }
 
@@ -365,16 +371,12 @@ define_class!(
         }
 
         #[unsafe(method(window:willUseFullScreenPresentationOptions:))]
-        fn full_screen_options(
+        fn will_use_full_screen_options(
             &self,
             _window: &NSWindow,
             _proposed: NSApplicationPresentationOptions,
         ) -> NSApplicationPresentationOptions {
-            // Keep the menu bar, title bar and Dock hidden the whole time, rather than
-            // sliding them in when the pointer reaches a screen edge.
-            NSApplicationPresentationOptions::FullScreen
-                | NSApplicationPresentationOptions::HideMenuBar
-                | NSApplicationPresentationOptions::HideDock
+            self.wanted_full_screen_options()
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -431,9 +433,7 @@ define_class!(
 
         #[unsafe(method(ferroToggleCaptureKeys:))]
         fn action_toggle_capture(&self, _sender: Option<&AnyObject>) {
-            if let Some(view) = self.ivars().view.get() {
-                unsafe { view.setCapturesSystemKeys(!view.capturesSystemKeys()) };
-            }
+            self.toggle_capture_keys();
         }
     }
 );
@@ -745,7 +745,9 @@ impl Controller {
         let view = unsafe { VZVirtualMachineView::new(mtm) };
         unsafe {
             view.setVirtualMachine(Some(&ivars.vm));
-            view.setCapturesSystemKeys(true);
+            // Off by default: while it's on, the view takes shortcuts like ⌃⌘F before
+            // Ferro sees them. Machine ▸ Capture System Keys turns it on.
+            view.setCapturesSystemKeys(false);
             // Resize the guest display to follow the window. The view does this in screen
             // pixels, which suits only Retina guests; fit_guest_display does it in points.
             view.setAutomaticallyReconfiguresDisplay(self.retina_guest());
@@ -762,7 +764,7 @@ impl Controller {
         let hint = full_screen_hint(mtm);
         container.addSubview(&hint);
         ivars.hint.set(hint).ok();
-        self.watch_full_screen_key();
+        self.watch_shortcuts();
         window.makeFirstResponder(Some(&view));
         window.center();
         window.makeKeyAndOrderFront(None);
@@ -830,22 +832,84 @@ impl Controller {
         after(4.5, |hint| hint.setHidden(true));
     }
 
-    /// Make ⌃⌘F leave full screen even while the guest is capturing system keys and
-    /// the hidden menu bar can't be reached.
-    fn watch_full_screen_key(&self) {
+    fn is_full_screen(&self) -> bool {
+        self.ivars().window.get().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen))
+    }
+
+    fn capturing_keys(&self) -> bool {
+        self.ivars().view.get().is_some_and(|v| unsafe { v.capturesSystemKeys() })
+    }
+
+    fn toggle_capture_keys(&self) {
+        if let Some(view) = self.ivars().view.get() {
+            unsafe { view.setCapturesSystemKeys(!view.capturesSystemKeys()) };
+        }
+        self.enforce_full_screen_options();
+    }
+
+    fn toggle_full_screen(&self) {
+        if let Some(window) = self.ivars().window.get() {
+            window.toggleFullScreen(None);
+        }
+    }
+
+    /// Full screen keeps the menu bar, title bar and Dock hidden the whole time, rather
+    /// than sliding them in at the screen edges. While system keys are captured the menu
+    /// bar can still slide in, so the Machine menu stays reachable with the mouse.
+    fn wanted_full_screen_options(&self) -> NSApplicationPresentationOptions {
+        let menu_bar = if self.capturing_keys() {
+            NSApplicationPresentationOptions::AutoHideMenuBar
+        } else {
+            NSApplicationPresentationOptions::HideMenuBar
+        };
+        NSApplicationPresentationOptions::FullScreen | NSApplicationPresentationOptions::HideDock | menu_bar
+    }
+
+    /// macOS sets the full screen options when the window enters full screen; set them
+    /// again whenever the VM becomes active, in case something reset them.
+    fn enforce_full_screen_options(&self) {
+        if !self.is_full_screen() {
+            return;
+        }
+        let app = NSApplication::sharedApplication(self.mtm());
+        let want = self.wanted_full_screen_options();
+        let have = app.presentationOptions();
+        if have != want {
+            status(&format!("full screen options were {:#x}; setting {:#x}", have.0, want.0));
+            app.setPresentationOptions(want);
+        }
+    }
+
+    /// Handle the window's shortcuts before the VM view sees them: the view passes
+    /// key combinations to the guest, so menu key equivalents alone don't fire.
+    fn watch_shortcuts(&self) {
         let this = self.retain();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let e = unsafe { event.as_ref() };
-            let mods = e.modifierFlags();
-            let chord = mods.contains(NSEventModifierFlags::Control | NSEventModifierFlags::Command)
-                && !mods.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Shift);
-            if chord && e.charactersIgnoringModifiers().is_some_and(|c| c.to_string().eq_ignore_ascii_case("f")) {
-                if let Some(window) = this.ivars().window.get() {
-                    window.toggleFullScreen(None);
+            let relevant = NSEventModifierFlags::Control
+                | NSEventModifierFlags::Option
+                | NSEventModifierFlags::Command
+                | NSEventModifierFlags::Shift;
+            let mods = e.modifierFlags() & relevant;
+            let key = e.charactersIgnoringModifiers().map(|c| c.to_string().to_lowercase()).unwrap_or_default();
+            let ctrl_cmd = NSEventModifierFlags::Control | NSEventModifierFlags::Command;
+            let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
+            let action: Option<fn(&Controller)> = match key.as_str() {
+                "f" if mods == ctrl_cmd => Some(Controller::toggle_full_screen),
+                "p" if mods == opt_cmd => Some(Controller::toggle_pause),
+                "z" if mods == opt_cmd => Some(Controller::suspend),
+                "s" if mods == opt_cmd => Some(Controller::request_shutdown),
+                "." if mods == opt_cmd => Some(Controller::force_stop),
+                "k" if mods == opt_cmd => Some(Controller::toggle_capture_keys),
+                _ => None,
+            };
+            match action {
+                Some(action) => {
+                    action(&this);
+                    std::ptr::null_mut()
                 }
-                return std::ptr::null_mut();
+                None => event.as_ptr(),
             }
-            event.as_ptr()
         });
         unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
     }
