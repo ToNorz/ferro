@@ -29,13 +29,21 @@ VMs on the **QEMU engine** (all x86_64 VMs, and ARM64 VMs set to use it) are dif
 QEMU emulates their hardware in a process that runs as you, with no app sandbox. A
 guest-to-host escape there is a QEMU bug; report it to the
 [QEMU project](https://www.qemu.org/contribute/security-process/). Ferro talks to QEMU over
-a Unix socket in a directory only your account can open.
+a Unix socket in a randomly named directory only your account can open, and QEMU holds the
+VM's run lock, so a VM can't be started twice on the same disk even if Ferro is killed.
+
+**Saved states and bundles from others.** Resuming a suspended VM hands its saved state
+file to Virtualization.framework or QEMU to parse. Treat a VM bundle from someone else like
+any untrusted file: discard its saved state before starting it.
+
+**Windows guests** run without a TPM or Secure Boot. Ferro's setup disk only turns off
+Windows 11's install-time checks for them; it changes nothing on the Mac.
 
 **What a guest can reach**, depending on its settings:
 
 | Setting | What the guest gets | Default |
 |---|---|---|
-| Networking (NAT) | The internet, and services on the Mac that listen on all interfaces | On |
+| Networking (NAT) | The internet, and services on the Mac that listen on all interfaces. On the QEMU engine, also services that listen only on the Mac's localhost | On |
 | Shared folders | Read and write access to the folders you share (unless marked read-only) | None shared |
 | Clipboard sharing | The Mac's clipboard, both ways, once spice-vdagent runs in the guest | On |
 | Microphone | Audio from the Mac's microphone | Off |

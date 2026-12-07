@@ -246,6 +246,14 @@ pub struct RunLock {
     _file: File,
 }
 
+impl RunLock {
+    /// The locked file's descriptor. A child that inherits it shares the lock, so the VM
+    /// stays locked for as long as either process runs.
+    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+        self._file.as_raw_fd()
+    }
+}
+
 /// Free space on the volume that holds the VMs, in bytes.
 pub fn free_space() -> u64 {
     use std::ffi::CString;

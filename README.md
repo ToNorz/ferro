@@ -138,6 +138,7 @@ Set `FERRO_QEMU_DIR` to use another QEMU. QEMU opens its own window for the VM. 
 - ARM64 guests run on Hypervisor.framework at near-native speed. x86_64 guests are
   emulated, so they run many times slower. That's fine for older software and light use.
 - Networking is QEMU's private NAT: the guest is 10.0.2.15 and reaches the Mac at 10.0.2.2.
+  Unlike the Apple engine, that includes services listening only on the Mac's localhost.
 - Shared folders work for Linux guests over 9p: `sudo mount -t 9p -o trans=virtio <folder> /mnt`.
 - Suspend saves the machine to the bundle. Windows on ARM under QEMU can't be suspended:
   its NVMe disk controller can't be saved.
@@ -171,6 +172,12 @@ guest can reach on your Mac depends on its settings:
 - **Clipboard sharing** (on by default) lets the guest read what you copy. Turn it off for
   guests you don't trust.
 - **Shared folders** are writable unless you mark them read-only.
+- **On the QEMU engine, networking** also reaches services that listen only on your Mac's
+  localhost (as 10.0.2.2). Turn networking off for untrusted guests on QEMU.
+- **Windows guests** have no TPM or Secure Boot, so BitLocker with a TPM and other
+  features built on them aren't available inside the guest.
+- **Saved states** (a suspended VM) are loaded by the hypervisor on resume. Don't resume a
+  VM bundle someone else gave you; discard its saved state first.
 
 VM files are readable only by your account. See [SECURITY.md](SECURITY.md) for the full
 security model and how to report a vulnerability.

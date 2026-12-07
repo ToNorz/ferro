@@ -14,8 +14,9 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -65,10 +66,12 @@ fn firmware_names(arch: Arch) -> (&'static str, &'static str) {
 /// Directories to search for QEMU. Apps opened from Finder get a minimal PATH, so the
 /// Homebrew and MacPorts locations are listed explicitly.
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("FERRO_QEMU_DIR").map(PathBuf::from).into_iter().collect();
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("FERRO_QEMU_DIR").map(PathBuf::from).filter(|d| d.is_absolute()).into_iter().collect();
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
     if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path));
+        // Relative entries such as "." would run whatever is in the working directory.
+        dirs.extend(std::env::split_paths(&path).filter(|d| d.is_absolute()));
     }
     dirs
 }
@@ -91,6 +94,22 @@ pub fn find(arch: Arch) -> Result<Install> {
         .find(|d| d.join(code).is_file())
         .ok_or_else(|| anyhow!("found {} but not its UEFI firmware ({code})", binary.display()))?;
     Ok(Install { binary, firmware_code: share.join(code), firmware_vars: share.join(vars) })
+}
+
+/// `aa:bb:cc:dd:ee:ff`, hex digits only.
+fn valid_mac(mac: &str) -> bool {
+    let octets: Vec<&str> = mac.split(':').collect();
+    octets.len() == 6 && octets.iter().all(|o| o.len() == 2 && o.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A 9p mount tag from a share name: letters, digits, '-', '_' and '.', at most 31 bytes.
+fn mount_tag(name: &str) -> String {
+    let tag: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .take(31)
+        .collect();
+    if tag.is_empty() { "share".into() } else { tag }
 }
 
 /// Escape a value for QEMU's `key=value,key=value` option syntax, where a comma is
@@ -208,7 +227,8 @@ pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
         // Windows x86 has an e1000e driver built in. Everything else uses virtio-net
         // (Windows on ARM needs the virtio-win drivers for it).
         let nic = if windows && x86 { "e1000e" } else { "virtio-net-pci" };
-        let mac = cfg.mac_address.as_deref().map(|m| format!(",mac={m}")).unwrap_or_default();
+        // The MAC comes from config.json: only pass one that can't smuggle in other options.
+        let mac = cfg.mac_address.as_deref().filter(|m| valid_mac(m)).map(|m| format!(",mac={m}")).unwrap_or_default();
         push(&["-device", &format!("{nic},netdev=net0{mac}")]);
     }
 
@@ -235,7 +255,7 @@ pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
                 &format!(
                     "local,path={},mount_tag={},security_model=none{ro}",
                     opt(&share.path),
-                    share.name.replace(',', "")
+                    mount_tag(&share.name)
                 ),
             ]);
         }
@@ -385,15 +405,32 @@ impl Shared {
     }
 }
 
-/// A private directory for the control socket. Unix socket paths are limited to about
-/// 100 bytes, which a bundle path under ~/Library can exceed.
-fn socket_dir() -> Result<PathBuf> {
-    let base = std::env::temp_dir();
-    let base = if base.as_os_str().len() > 60 { PathBuf::from("/tmp") } else { base };
-    let dir = base.join(format!("ferro-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::DirBuilder::new().mode(0o700).create(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    Ok(dir)
+/// A private directory for the control socket, removed when dropped. Unix socket paths
+/// are limited to about 100 bytes, which a bundle path under ~/Library can exceed.
+struct SocketDir(PathBuf);
+
+impl SocketDir {
+    fn new() -> Result<SocketDir> {
+        use std::ffi::{CString, OsStr};
+        use std::os::unix::ffi::OsStrExt;
+        let base = std::env::temp_dir();
+        let base = if base.is_absolute() && base.as_os_str().len() <= 60 { base } else { PathBuf::from("/tmp") };
+        // mkdtemp picks an unpredictable name and creates it with mode 0700, so nobody
+        // else can pre-create, replace or look inside it.
+        let template = CString::new(base.join("ferro-XXXXXXXX").as_os_str().as_bytes())?;
+        let mut buf = template.into_bytes_with_nul();
+        if unsafe { libc::mkdtemp(buf.as_mut_ptr().cast()) }.is_null() {
+            bail!("creating a private directory in {}: {}", base.display(), std::io::Error::last_os_error());
+        }
+        buf.pop();
+        Ok(SocketDir(PathBuf::from(OsStr::from_bytes(&buf))))
+    }
+}
+
+impl Drop for SocketDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn start_signal_thread(shared: Arc<Shared>) -> Result<()> {
@@ -416,7 +453,8 @@ fn start_signal_thread(shared: Arc<Shared>) -> Result<()> {
 
 /// Run a VM under QEMU in this process until it stops. Called by `runner::run`.
 pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) -> Result<()> {
-    let _lock = bundle.lock()?;
+    let lock = bundle.lock()?;
+    let lock_fd = lock.raw_fd();
     let cfg = &bundle.config;
     let install = find(cfg.arch)?;
 
@@ -431,14 +469,14 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         bail!("disk image {} is missing", disk.display());
     }
     let media = bundle.removable_media(iso.as_ref())?;
-    let sock_dir = socket_dir()?;
+    let sock_dir = SocketDir::new()?;
     let state_file = bundle.saved_state_path();
     if fresh {
         let _ = fs::remove_file(&state_file);
     }
 
     let shared = Arc::new(Shared {
-        qmp_socket: sock_dir.join("qmp.sock"),
+        qmp_socket: sock_dir.0.join("qmp.sock"),
         state_file: state_file.clone(),
         child_pid: AtomicI32::new(0),
         shutdown_requested: AtomicBool::new(false),
@@ -460,6 +498,11 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
             headless,
             incoming: resume.then_some(state_file.as_path()),
         };
+        // Paths that aren't absolute could be read by QEMU as a protocol, such as nbd:.
+        let paths = [&install.firmware_code, &vars, &disk, &state_file, &console_log, &shared.qmp_socket];
+        if let Some(p) = paths.into_iter().chain(media.iter().map(|(p, _)| p)).find(|p| !p.is_absolute()) {
+            bail!("{} is not an absolute path", p.display());
+        }
         let args = command_line(cfg, &disk, &launch);
         status(&format!(
             "{} {:?} with {} ({})",
@@ -468,7 +511,19 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
             install.binary.display(),
             if cfg.is_emulated() { "emulated" } else { "Hypervisor.framework" }
         ));
-        let mut child = Command::new(&install.binary)
+        let mut command = Command::new(&install.binary);
+        // QEMU inherits the run lock, so if this process is killed the VM stays locked
+        // until QEMU exits too, and nothing else can open its disk meanwhile.
+        unsafe {
+            command.pre_exec(move || {
+                let flags = libc::fcntl(lock_fd, libc::F_GETFD);
+                if flags < 0 || libc::fcntl(lock_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
             .args(&args)
             .stdin(if headless { Stdio::inherit() } else { Stdio::null() })
             .spawn()
@@ -498,7 +553,8 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         let exit = child.wait()?;
         break exit.code().unwrap_or(1);
     };
-    let _ = fs::remove_dir_all(&sock_dir);
+    drop(sock_dir);
+    drop(lock);
     if code != 0 {
         bail!("QEMU exited with status {code}");
     }
@@ -595,6 +651,29 @@ mod tests {
         assert!(line.contains("file=/isos/a,,b.iso"));
         assert!(line.contains("usb-storage,drive=media0"));
         assert!(line.ends_with("-incoming file:/vm/state"));
+    }
+
+    #[test]
+    fn config_values_cannot_add_options() {
+        assert!(valid_mac("52:54:00:aB:cd:EF"));
+        assert!(!valid_mac("52:54:00:12:34:56,id=x") && !valid_mac("52:54:00:12:34") && !valid_mac(""));
+        assert_eq!(mount_tag("My Docs,readonly=off"), "My_Docs_readonly_off");
+        assert_eq!(mount_tag(""), "share");
+        assert_eq!(mount_tag(&"x".repeat(40)).len(), 31);
+        let cfg =
+            VmConfig { name: "m".into(), mac_address: Some("52:54:00:12:34:56,x=y".into()), ..Default::default() };
+        assert!(!launch_line(&cfg, &[], None).contains("x=y"));
+    }
+
+    #[test]
+    fn socket_dir_is_private_and_cleaned_up() {
+        let dir = SocketDir::new().unwrap();
+        let path = dir.0.clone();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert_ne!(SocketDir::new().unwrap().0, path);
+        drop(dir);
+        assert!(!path.exists());
     }
 
     #[test]
