@@ -8,6 +8,8 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 
 - **Windows guests.** Pick **Windows** when creating a VM and choose an installer ISO.
@@ -29,6 +31,18 @@ out under **Changed**.
 
 - VM configs gain `arch`, `engine` and `driver_iso`. Older configs read as ARM64 on the
   Apple engine, as before.
+
+### Security
+
+- QEMU's control socket lives in a randomly named private directory, and QEMU inherits
+  the VM's run lock, so a VM can't be started twice on the same disk even if Ferro's VM
+  process is killed.
+- Ferro only runs QEMU from absolute paths, and values from `config.json` (MAC address,
+  shared folder names, file paths) can't add options to QEMU's command line.
+- Documented what's different about QEMU VMs: their NAT reaches services on the Mac's
+  localhost, and QEMU runs without an app sandbox. Also documented that Windows guests
+  have no TPM or Secure Boot, and that saved states from other people's bundles shouldn't
+  be resumed.
 
 ## [0.2.1] - 2026-12-06
 
@@ -117,7 +131,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tonorz/ferro/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/tonorz/ferro/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tonorz/ferro/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/tonorz/ferro/compare/v0.1.0...v0.1.1

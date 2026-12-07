@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "ferro"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
