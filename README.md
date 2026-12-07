@@ -8,60 +8,105 @@
 <h1 align="center">Ferro</h1>
 
 <p align="center">
-  A fast, native virtual machine app for Apple Silicon Macs.<br>
-  Written in Rust, with VMs running on Apple's own hypervisor, plus QEMU for x86 emulation.
+  <b>macOS, Windows and Linux, side by side on your Mac.</b><br>
+  A fast, native, free virtual machine app built for Apple Silicon.
 </p>
 
 <p align="center">
-  <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue"></a>
+  <a href="https://github.com/tonorz/ferro/releases/latest"><b>Download for Mac</b></a>
+  &nbsp;·&nbsp;
+  <a href="#get-started-in-a-minute">Get started</a>
+  &nbsp;·&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">What's new</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/tonorz/ferro/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/tonorz/ferro"></a>
+  <img alt="Guests: macOS, Windows, Linux" src="https://img.shields.io/badge/guests-macOS%20·%20Windows%20·%20Linux-success">
   <img alt="Platform: macOS 14+ on Apple Silicon" src="https://img.shields.io/badge/macOS-14%2B%20·%20Apple%20Silicon-lightgrey">
-  <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-orange">
+  <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue"></a>
 </p>
 
 ---
 
-Ferro is in the spirit of UTM and Parallels. VMs run on **Virtualization.framework**, the
-hypervisor built into macOS (the same one UTM's "Apple Virtualization" mode uses), so they
-get near-native speed with no QEMU and no kernel extensions. The interface is built with
-**[GPUI](https://www.gpui.rs)**, Zed's GPU-accelerated UI framework.
+Need Windows for that one app? A clean Linux box to break things in? A second copy of macOS
+to test a beta without risking your own? **Ferro gives you all three in a couple of clicks**,
+each in its own window, running at near-native speed.
 
-For what Apple's framework can't run, such as x86_64 Windows and Linux, Ferro has a second
-engine: it drives **QEMU** (installed separately), emulating x86 machines and running ARM64
-guests on Hypervisor.framework.
+Ferro runs your VMs on the hypervisor Apple builds into macOS, so there are no kernel
+extensions to install and nothing slowing your Mac down. The app itself is written in Rust
+and drawn on the GPU, so it opens instantly and stays out of your way. And when you need
+something Apple's hypervisor can't do, like an **x86 Windows or Linux** machine, Ferro
+switches to QEMU behind the scenes and keeps the same simple controls.
+
+It's free and open source, with no account, no subscription and no telemetry.
+
+## Why Ferro
+
+- ⚡ **Near-native speed.** ARM64 guests run directly on Apple's Virtualization.framework,
+  the same technology behind macOS's own VM support.
+- 🖥️ **Every OS you need.** macOS, Windows 11 and any ARM64 Linux, plus x86_64 Windows and
+  Linux through emulation.
+- 🪄 **Windows 11 without the hoops.** Ferro gets the installer past its TPM and Secure Boot
+  checks for you, and lets you set up a local account without signing in.
+- 🍎 **macOS in one click.** Ferro downloads Apple's latest restore image and installs it while
+  you watch the progress.
+- 🧊 **Pause life, pick it up later.** Suspend a VM to disk and resume exactly where you left
+  off, even after a restart. Take instant snapshots before you try something risky.
+- 🪶 **Light on your Mac.** Disks only take the space the guest actually uses, clones are
+  free until they change, and VMs hand memory back to macOS when it runs low.
+- 🛡️ **Built to stay up.** Every VM runs in its own process. A crashing guest can't take down
+  the app or your other VMs, and VMs keep running even if you quit Ferro.
 
 ## Features
 
-- **Linux guests**: boot any ARM64 installer ISO: Ubuntu, Fedora, Debian, Kali, Alpine…
-- **macOS guests**: Ferro downloads Apple's latest restore image and installs it, with live progress.
-- **Windows guests**: Windows 11 on ARM natively (experimental), or x86 Windows 10/11 emulated.
-  Ferro handles Windows 11's TPM and Secure Boot checks for you.
-- **x86_64 emulation**: Linux and Windows VMs can be x86_64, run on QEMU. Expect them to be
-  much slower than ARM64 guests.
-- **Library window**: every VM with its live status. Start, shut down, suspend, force stop, clone, delete.
-- **Snapshots**: instant copies of a stopped or suspended VM, including its suspended session.
-  Restore or delete them from the VM page.
-- **Suspend and resume**: save the whole machine to disk and pick up exactly where you left off.
-- **Any disk size**: disks are sparse, so they only use the space the guest writes. Grow them later.
-- **A native window per VM** that resizes the guest's display to fit, at a readable size on
-  Retina screens. Full screen hides the menu bar and Dock entirely.
-- **Easy on memory**: VMs hand memory back to macOS when it runs low.
+### Run anything
+
+| Guest | How it runs | Speed |
+|---|---|---|
+| **macOS** | Apple Virtualization, installed straight from Apple's restore image (or your own `.ipsw`) | Near-native |
+| **Linux (ARM64)** | Apple Virtualization, from any installer ISO: Ubuntu, Fedora, Debian, Kali, Alpine… | Near-native |
+| **Windows 11 on ARM** | Apple Virtualization (experimental), or QEMU with hardware acceleration | Near-native |
+| **Windows 10/11 (x86_64)** | QEMU emulation | Slower, fine for light use |
+| **Linux (x86_64)** | QEMU emulation | Slower, fine for light use |
+
+### Feels like a Mac app
+
+- **A library window** with every VM and its live status. Start, shut down, suspend, force
+  stop, clone and delete from one place.
+- **A native window per VM** that resizes the guest's display as you resize it, at a
+  readable size on Retina screens. Full screen hides the menu bar and Dock completely.
+- **Keyboard shortcuts** for everything, and an optional mode that sends ⌘Tab and other
+  system keys to the guest.
+- **The guest's IP address** right on the VM page, so you can SSH in without hunting for it.
+- **In-app updates.** When a new release is out, Ferro offers to install it and restart,
+  and your running VMs keep running.
+
+### Built for real work
+
+- **Snapshots** of a stopped or suspended VM, including its running session. Restore or
+  delete them any time.
+- **Suspend and resume** the whole machine to disk.
 - **Instant clones** that share disk space until they diverge.
-- **Settings** for CPUs, memory, display, networking, shared folders, sound, microphone,
-  clipboard sharing, Rosetta and nested virtualization.
-- **In-app updates**: when a new release is out on GitHub, the library window offers to
-  install it and restart, with running VMs left running. It asks GitHub's public releases
-  API and sends nothing about you or your VMs.
-- **Isolation**: each VM runs in its own process, so a crashing guest can't take down the app
-  or other VMs, and VMs keep running if you quit the app.
+- **Disks of any size** that grow later when you need more room.
+- **Shared folders**, **clipboard sharing**, **sound** and **microphone**.
+- **Rosetta for Linux**, so x86 programs run fast inside an ARM64 Linux guest. Ferro can
+  install Rosetta for you.
+- **Nested virtualization**, so a VM can run VMs of its own.
+- **Recovery mode** for macOS guests.
 
 ## Install
 
 ### Download
 
-Download `Ferro-<version>-arm64.dmg` from the
+Grab `Ferro-<version>-arm64.dmg` from the
 [latest release](https://github.com/tonorz/ferro/releases/latest), open it and drag Ferro
-to Applications. A `.zip` is there too, and `SHA256SUMS` lets you check the download:
-`shasum -a 256 -c SHA256SUMS`.
+to Applications. That's it. A `.zip` is there too, and `SHA256SUMS` lets you check the
+download: `shasum -a 256 -c SHA256SUMS`.
+
+You need an Apple Silicon Mac (M1 or newer) running macOS 14 Sonoma or later.
 
 If a release says it isn't notarized, macOS blocks the first launch. Open it once from
 **System Settings → Privacy & Security → Open Anyway**, or run:
@@ -70,11 +115,19 @@ If a release says it isn't notarized, macOS blocks the first launch. Open it onc
 xattr -dr com.apple.quarantine /Applications/Ferro.app
 ```
 
+### Want x86 or the QEMU engine?
+
+ARM64 guests on Apple's engine need nothing else. For x86_64 VMs, or ARM64 VMs set to the
+QEMU engine, install QEMU once:
+
+```sh
+brew install qemu        # or: sudo port install qemu
+```
+
 ### Build from source
 
-You need an Apple Silicon Mac on macOS 14 or newer, and Rust 1.88 or newer
-(`brew install rust` works). Full Xcode isn't required: Ferro compiles its Metal shaders
-at runtime.
+You need Rust 1.88 or newer (`brew install rust` works). Full Xcode isn't required: Ferro
+compiles its Metal shaders at runtime.
 
 ```sh
 git clone https://github.com/tonorz/ferro.git
@@ -83,21 +136,20 @@ scripts/bundle.sh                 # builds and signs target/release/Ferro.app
 open target/release/Ferro.app
 ```
 
-## Using Ferro
+## Get started in a minute
 
-1. Click **+** (or press ⌘N), pick **Linux**, **Windows** or **macOS**, then set the name,
-   CPUs, memory and disk size. For Linux and Windows, also pick the architecture (ARM64 or
+1. Click **+** (or press ⌘N) and pick **macOS**, **Windows** or **Linux**. Set a name,
+   CPUs, memory and disk size. For Windows and Linux, also pick the architecture (ARM64 or
    x86_64) and, for ARM64, the engine.
-2. **Linux:** choose an ARM64 installer ISO, press **Create**, then **Start**, and install as
-   usual in the VM's window. Afterwards, **Eject** the ISO under *Boot*.
+2. **macOS:** press **Download & Install** and watch the progress in the sidebar. The restore
+   image is about 15 GB and is cached in `~/Library/Caches/Ferro`, so the next one is faster.
 3. **Windows:** choose a Windows installer ISO from Microsoft (ARM64 for native speed, x64 for
-   emulation), press **Create**, then **Start**, and press a key when the VM's window asks to
-   boot from the installer. Afterwards, **Eject** the ISO under *Boot*. See
-   [Windows](#windows) below.
-4. **macOS:** press **Download & Install**. The sidebar shows the progress. The restore image
-   is about 15 GB and is cached in `~/Library/Caches/Ferro`.
+   emulation), press **Create**, then **Start**, and press a key when asked to boot from the
+   installer. See [Windows tips](#windows-tips) below.
+4. **Linux:** choose an installer ISO, press **Create**, then **Start**, and install as usual.
 
-Closing a VM's window asks whether to shut it down, suspend it or force it off.
+When setup is done, **Eject** the installer ISO under *Boot*. Closing a VM's window asks
+whether to shut it down, suspend it or force it off.
 
 | Shortcut | In a VM's window |
 |---|---|
@@ -108,14 +160,16 @@ Closing a VM's window asks whether to shut it down, suspend it or force it off.
 | ⌥⌘. | Force stop |
 | ⌥⌘K | Capture system keys such as ⌘Tab for the guest (off by default) |
 
-### Windows
+## Guides
 
-- **Windows 11 setup** needs a TPM and Secure Boot, which these VMs don't have. While an
-  installer ISO is attached, Ferro attaches a small extra drive holding an
+### Windows tips
+
+- **Windows 11 setup** normally needs a TPM and Secure Boot, which these VMs don't have.
+  While an installer ISO is attached, Ferro adds a small extra drive with an
   `autounattend.xml` that sets Microsoft's `LabConfig` switches to skip those checks, plus
   `BypassNRO`, so you can make a local account without a network. Setup still asks you
   everything else.
-- **Drivers:** Windows has no drivers for virtio devices. Attach the
+- **Drivers:** Windows has no built-in drivers for virtio devices. Attach the
   [virtio-win](https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md)
   ISO under *Boot ▸ Driver ISO* and install it in the guest for networking (on ARM) and
   shared folders.
@@ -125,15 +179,10 @@ Closing a VM's window asks whether to shut it down, suspend it or force it off.
 
 ### Emulation and the QEMU engine
 
-x86_64 VMs, and ARM64 VMs set to the QEMU engine, need QEMU:
-
-```sh
-brew install qemu        # or: sudo port install qemu
-```
-
-Ferro looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and your `PATH`.
-Set `FERRO_QEMU_DIR` to use another QEMU. QEMU opens its own window for the VM. Use Ferro's
-**Shut Down**, **Suspend** and **Force Stop**: closing QEMU's window turns the VM off at once.
+Ferro looks for QEMU in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and your
+`PATH`. Set `FERRO_QEMU_DIR` to use another QEMU. QEMU opens its own window for the VM. Use
+Ferro's **Shut Down**, **Suspend** and **Force Stop**: closing QEMU's window turns the VM
+off at once.
 
 - ARM64 guests run on Hypervisor.framework at near-native speed. x86_64 guests are
   emulated, so they run many times slower. That's fine for older software and light use.
@@ -160,7 +209,11 @@ VM's disk until it changes. Shut down or suspend the VM before taking or restori
 - **More disk:** type a new size and press **Grow Disk**, then grow the partition in the
   guest, for example `sudo growpart /dev/vda 2 && sudo resize2fs /dev/vda2`.
 
-## Security
+## Privacy and security
+
+Ferro has no accounts and collects nothing. To check for updates it asks GitHub's public
+releases API, and it sends nothing about you or your VMs. VM files are readable only by
+your account.
 
 Guests on the Apple engine are isolated by Virtualization.framework. Guests on the QEMU
 engine are isolated by QEMU, which runs as your user without an app sandbox and has a
@@ -179,10 +232,22 @@ guest can reach on your Mac depends on its settings:
 - **Saved states** (a suspended VM) are loaded by the hypervisor on resume. Don't resume a
   VM bundle someone else gave you; discard its saved state first.
 
-VM files are readable only by your account. See [SECURITY.md](SECURITY.md) for the full
-security model and how to report a vulnerability.
+See [SECURITY.md](SECURITY.md) for the full security model and how to report a vulnerability.
 
-## How it works
+## Good to know
+
+- x86_64 guests are emulated by QEMU, so they're much slower than ARM64 guests. For x86
+  *programs* inside an ARM64 Linux guest, Rosetta is far faster.
+- Windows on Apple's Virtualization framework is experimental: no GPU or sound drivers.
+- Ferro doesn't ship QEMU; install it yourself to use emulation.
+- Bridged networking needs an entitlement only Apple can grant, so only NAT is offered.
+- No USB device passthrough, and no live snapshots: suspend or shut down a VM to snapshot it.
+
+## Under the hood
+
+Ferro's interface is built with **[GPUI](https://www.gpui.rs)**, Zed's GPU-accelerated UI
+framework. VMs run on **Virtualization.framework**, or on **QEMU** with
+Hypervisor.framework acceleration for ARM64 and full emulation for x86_64.
 
 ```
 src/
@@ -199,9 +264,11 @@ src/
   macos.rs      macOS guests: restore image download, platform setup, installer, progress protocol
   windows.rs    Windows guests: the setup disk that gets Windows 11 past its TPM checks
   qemu.rs       The QEMU engine: finds QEMU, builds its command line, controls it over QMP
+  update.rs     In-app updates: checks GitHub releases, verifies and installs the new app
   kernel.rs     Unpacks gzip / EFI-zboot Linux kernels for direct kernel boot
   bundle.rs     VM bundles on disk, run locks, sparse disks, APFS clones
   config.rs     VmConfig, stored as config.json
+  util.rs       Small helpers for bridging Rust and Foundation
 ```
 
 **One process per VM.** GPUI owns the app's main thread and run loop, and each VM needs its
@@ -231,20 +298,12 @@ console). Set `FERRO_HOME` to keep VMs somewhere else.
 **GPUI version.** Ferro uses `gpui-kit` 0.11 (GPUI `gpui-pre` 0.3.14). Version 0.12 uses
 `str::trim_prefix`, which is still unstable in Rust 1.99.
 
-## Limitations
-
-- x86_64 guests are emulated by QEMU, so they're much slower than ARM64 guests. For x86
-  *programs* inside an ARM64 Linux guest, Rosetta is far faster.
-- Windows on Apple's Virtualization framework is experimental: no GPU or sound drivers.
-- Ferro doesn't ship QEMU; install it yourself to use emulation.
-- Bridged networking needs an entitlement only Apple can grant, so only NAT is offered.
-- No USB device passthrough, and no live snapshots: suspend or shut down a VM to snapshot it.
-
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and
-the release process, and [CHANGELOG.md](CHANGELOG.md) for what has changed. Please follow
-the [code of conduct](CODE_OF_CONDUCT.md).
+Ferro is young and moving fast, and contributions are very welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the release process, and
+[CHANGELOG.md](CHANGELOG.md) for what has changed. Please follow the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
