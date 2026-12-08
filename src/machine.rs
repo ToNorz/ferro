@@ -185,7 +185,7 @@ pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualM
             match VZLinuxRosettaDirectoryShare::availability() {
                 VZLinuxRosettaAvailability::Installed => {}
                 VZLinuxRosettaAvailability::NotInstalled => {
-                    bail!("Rosetta is not installed on this Mac; run `ferro install-rosetta` first")
+                    bail!("Rosetta isn't installed on this Mac yet; start the VM from Ferro, which installs it")
                 }
                 _ => bail!("Rosetta for Linux is not supported on this Mac"),
             }

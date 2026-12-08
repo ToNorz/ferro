@@ -2,10 +2,12 @@
 //!
 //! The app owns no VMs itself: each running VM is a `ferro --run` child process with
 //! its own native display window, and macOS installs run as `ferro --install-macos`
-//! children that stream progress back. This window lists VMs, edits their settings,
-//! and controls those processes. State is re-read from disk twice a second, so
+//! children that stream progress back. Windows programs run the same way, in
+//! `ferro --run-exe` children (see `wine.rs`). This window lists VMs and bottles, edits
+//! their settings, and controls those processes. State is re-read from disk twice a second, so
 //! changes made by VM processes (or by hand) show up on their own.
 
+mod apps;
 mod create;
 mod detail;
 mod sidebar;
@@ -24,14 +26,15 @@ use gpui_kit::component::{ActiveTheme, Icon, Theme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::bottle::{Bottle, BottleConfig, Shortcut};
 use crate::bundle::Bundle;
 use crate::config::{GuestOs, VmConfig};
 use crate::macos::{Report, parse_report};
 use crate::manager::{self, Status};
 use crate::runner::ControlSignal;
-use crate::update;
+use crate::{update, wine, wine_install};
 
-actions!(ferro, [Quit, NewVm]);
+actions!(ferro, [Quit, NewVm, NewBottle]);
 
 pub const LINUX_LOGO: &str = "ferro/linux.svg";
 pub const APPLE_LOGO: &str = "ferro/apple.svg";
@@ -66,12 +69,17 @@ pub fn run() {
     std::thread::spawn(update::clean_up);
     gpui_kit::application().with_assets(Assets).run(|cx: &mut App| {
         gpui_kit::init(cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-n", NewVm, None)]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-n", NewVm, None),
+            KeyBinding::new("cmd-shift-n", NewBottle, None),
+        ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu {
             name: "Ferro".into(),
             items: vec![
                 MenuItem::action("New Virtual Machine…", NewVm),
+                MenuItem::action("Run Windows Apps…", NewBottle),
                 MenuItem::separator(),
                 MenuItem::action("Quit Ferro", Quit),
             ],
@@ -131,12 +139,46 @@ impl VmRow {
     }
 }
 
+/// A bottle as shown in the UI, re-read from disk on every refresh.
+#[derive(Clone)]
+pub struct BottleRow {
+    pub name: String,
+    pub config: BottleConfig,
+    /// The `ferro --run-exe` process that owns its running programs.
+    pub running: Option<i32>,
+    /// Whether Wine has set up its C: drive yet.
+    pub initialized: bool,
+    /// Programs installed into it, from its Start menu.
+    pub shortcuts: Vec<Shortcut>,
+    pub path: PathBuf,
+}
+
+impl BottleRow {
+    fn load(b: &Bottle) -> BottleRow {
+        BottleRow {
+            name: b.name().to_string(),
+            config: b.config.clone(),
+            running: b.running_pid(),
+            initialized: b.is_initialized(),
+            shortcuts: b.shortcuts(),
+            path: b.path.clone(),
+        }
+    }
+
+    /// Its state in the terms VMs use, for the shared status widgets.
+    pub fn status(&self) -> Status {
+        self.running.map(Status::Running).unwrap_or(Status::Stopped)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Page {
     Empty,
     New,
     Vm(String),
     Job(String),
+    NewBottle,
+    Bottle(String),
 }
 
 /// Progress of a background macOS install, written by the thread reading its output.
@@ -160,9 +202,11 @@ pub struct Banner {
     pub text: SharedString,
 }
 
-/// A VM process we launched, watched so a failed start can be reported.
+/// A VM or Windows program process we launched, watched so a failed start can be reported.
 struct Launch {
     name: String,
+    /// Where it logs, for the error report.
+    log: PathBuf,
     child: Child,
 }
 
@@ -175,6 +219,24 @@ pub struct FerroApp {
     pub resize_input: Entity<InputState>,
     pub jobs: Vec<Job>,
     launches: Vec<Launch>,
+    pub bottles: Vec<BottleRow>,
+    pub bottle_form: apps::BottleForm,
+    /// The Wine that runs bottles, looked for on every refresh.
+    pub wine: Option<wine::Runtime>,
+    /// The version that Wine reports, found in the background since it starts a process.
+    pub wine_version: Option<(PathBuf, String)>,
+    probing_wine_version: bool,
+    /// A download of Ferro's own Wine, while one runs.
+    pub wine_install: Option<Arc<Mutex<wine_install::Progress>>>,
+    /// Why the last automatic Wine download failed, so it isn't retried on its own.
+    pub wine_install_failed: Option<String>,
+    /// Programs to run in bottles once Wine and Rosetta are ready: (bottle, program).
+    pub pending_runs: Vec<(String, String)>,
+    /// VMs to start once Rosetta is installed.
+    pending_vm_starts: Vec<String>,
+    /// Whether the last Rosetta install failed (or its license was declined), so it's only
+    /// tried again when someone asks.
+    pub rosetta_failed: bool,
     rosetta_install: Option<Child>,
     pub banner: Option<Banner>,
     /// A newer release of Ferro on GitHub, shown until dismissed.
@@ -196,6 +258,7 @@ impl FerroApp {
                 .validate(digits)
         });
         let resize_input = cx.new(|cx| InputState::new(window, cx).placeholder("New size").validate(digits));
+        let bottle_name = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. games"));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
@@ -244,6 +307,16 @@ impl FerroApp {
             resize_input,
             jobs: Vec::new(),
             launches: Vec::new(),
+            bottles: Vec::new(),
+            bottle_form: apps::BottleForm::new(bottle_name),
+            wine: None,
+            wine_version: None,
+            probing_wine_version: false,
+            wine_install: None,
+            wine_install_failed: None,
+            pending_runs: Vec::new(),
+            pending_vm_starts: Vec::new(),
+            rosetta_failed: false,
             rosetta_install: None,
             banner: None,
             new_release: None,
@@ -252,19 +325,31 @@ impl FerroApp {
             _subscriptions: vec![appearance],
         };
         app.reload();
-        app.page = match app.vms.first() {
-            Some(vm) => Page::Vm(vm.name.clone()),
-            None => Page::Empty,
-        };
+        app.page = app.default_page();
         app
     }
 
     fn reload(&mut self) {
         self.vms = Bundle::list().unwrap_or_default().iter().map(VmRow::load).collect();
+        self.bottles = Bottle::list().unwrap_or_default().iter().map(BottleRow::load).collect();
+        self.wine = wine::find().ok();
     }
 
     pub fn vm(&self, name: &str) -> Option<&VmRow> {
         self.vms.iter().find(|v| v.name == name)
+    }
+
+    pub fn bottle(&self, name: &str) -> Option<&BottleRow> {
+        self.bottles.iter().find(|b| b.name == name)
+    }
+
+    /// The page to show when the current one goes away: the first VM, else the first bottle.
+    pub fn default_page(&self) -> Page {
+        match (self.vms.first(), self.bottles.first()) {
+            (Some(vm), _) => Page::Vm(vm.name.clone()),
+            (None, Some(b)) => Page::Bottle(b.name.clone()),
+            (None, None) => Page::Empty,
+        }
     }
 
     pub fn error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -295,12 +380,12 @@ impl FerroApp {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.reload();
 
-        // Reap VM processes; a non-zero exit means it failed to start or crashed.
+        // Reap VM and Wine processes; a non-zero exit means it failed to start or crashed.
         let mut failures = Vec::new();
         self.launches.retain_mut(|l| match l.child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
-                    failures.push(format!("{} stopped with an error: {}", l.name, manager::run_log_tail(&l.name)));
+                    failures.push(format!("{} stopped with an error: {}", l.name, manager::log_tail(&l.log)));
                 }
                 false
             }
@@ -330,30 +415,43 @@ impl FerroApp {
             && let Ok(Some(status)) = child.try_wait()
         {
             self.rosetta_install = None;
-            if status.success() && crate::machine::rosetta_availability() == "installed" {
+            let installed = crate::machine::rosetta_availability() == "installed" && wine::rosetta_installed();
+            self.rosetta_failed = !(status.success() && installed);
+            if status.success() && installed {
                 self.info("Rosetta is installed.", cx);
+                for name in std::mem::take(&mut self.pending_vm_starts) {
+                    self.start(&name, false, false, cx);
+                }
             } else {
-                self.error("Rosetta wasn't installed.", cx);
+                self.pending_vm_starts.clear();
+                self.pending_runs.clear();
+                self.error(
+                    "Rosetta wasn't installed, so Intel programs can't run. Try again, and accept Apple's license when macOS asks.",
+                    cx,
+                );
             }
         }
+
+        self.refresh_wine(cx);
 
         // Keep the selection pointing at something that exists.
         let valid = match &self.page {
             Page::Vm(n) => self.vm(n).is_some(),
             Page::Job(n) => self.jobs.iter().any(|j| &j.name == n),
-            Page::Empty => self.vms.is_empty(),
-            Page::New => true,
+            Page::Bottle(n) => self.bottle(n).is_some(),
+            Page::Empty => self.vms.is_empty() && self.bottles.is_empty(),
+            Page::New | Page::NewBottle => true,
         };
         if !valid {
-            self.page = match self.vms.first() {
-                Some(vm) => Page::Vm(vm.name.clone()),
-                None => Page::Empty,
-            };
+            self.page = self.default_page();
         }
         cx.notify();
     }
 
     pub fn select(&mut self, page: Page, cx: &mut Context<Self>) {
+        if matches!(page, Page::Bottle(_)) {
+            self.ensure_windows_runtime(false, cx);
+        }
         self.page = page;
         cx.notify();
     }
@@ -365,9 +463,21 @@ impl FerroApp {
     }
 
     pub fn start(&mut self, name: &str, recovery: bool, fresh: bool, cx: &mut Context<Self>) {
+        // A Linux VM with Rosetta on needs Rosetta on the Mac: install it, then start.
+        let needs_rosetta = self.vm(name).is_some_and(|vm| {
+            let c = &vm.config;
+            c.rosetta && c.os == GuestOs::Linux && c.engine() == crate::config::Engine::Apple
+        });
+        if needs_rosetta && crate::machine::rosetta_availability() == "not installed" {
+            if !self.pending_vm_starts.iter().any(|n| n == name) {
+                self.pending_vm_starts.push(name.to_string());
+            }
+            self.install_rosetta(cx);
+            return self.info(format!("Installing Rosetta for {name}. It starts as soon as Rosetta is ready."), cx);
+        }
         let result = manager::start(name, manager::StartOptions { recovery, fresh });
         if let Some(child) = self.report(&format!("Couldn't start {name}"), result, cx) {
-            self.launches.push(Launch { name: name.to_string(), child });
+            self.launches.push(Launch { name: name.to_string(), log: Bundle::path_for(name).join("run.log"), child });
             self.banner = None;
         }
     }
@@ -497,7 +607,12 @@ impl FerroApp {
         .detach();
     }
 
+    /// Install Rosetta, Apple's translator for Intel code. It can't ship inside Ferro:
+    /// it's part of macOS, installed by Apple's installer, which asks to accept its license.
     pub fn install_rosetta(&mut self, cx: &mut Context<Self>) {
+        if self.rosetta_install.is_some() {
+            return;
+        }
         let result = manager::spawn_rosetta_install();
         if let Some(child) = self.report("Couldn't install Rosetta", result, cx) {
             self.rosetta_install = Some(child);
@@ -552,10 +667,7 @@ impl FerroApp {
             }
         }
         self.reload();
-        self.page = match self.vms.first() {
-            Some(vm) => Page::Vm(vm.name.clone()),
-            None => Page::Empty,
-        };
+        self.page = self.default_page();
         cx.notify();
     }
 
@@ -639,12 +751,20 @@ impl Render for FerroApp {
                 None => self.render_empty(cx).into_any_element(),
             },
             Page::Job(name) => self.render_job(&name, cx).into_any_element(),
+            Page::NewBottle => self.render_new_bottle(cx).into_any_element(),
+            Page::Bottle(name) => match self.bottle(&name).cloned() {
+                Some(b) => self.render_bottle(&b, cx).into_any_element(),
+                None => self.render_empty(cx).into_any_element(),
+            },
         };
         div()
             .size_full()
             .flex()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewVm, window, cx| this.open_new(window, cx)))
+            .on_action(cx.listener(|this, _: &NewBottle, window, cx| this.open_new_bottle(None, window, cx)))
+            // Drop a Windows program anywhere to run it.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))

@@ -28,7 +28,10 @@ those to Apple, though we'd like to hear about them too.
 VMs on the **QEMU engine** (all x86_64 VMs, and ARM64 VMs set to use it) are different:
 QEMU emulates their hardware in a process that runs as you, with no app sandbox. A
 guest-to-host escape there is a QEMU bug; report it to the
-[QEMU project](https://www.qemu.org/contribute/security-process/). Ferro talks to QEMU over
+[QEMU project](https://www.qemu.org/contribute/security-process/). The QEMU inside
+Ferro.app is built by `scripts/build-qemu.sh` from sources pinned by SHA-256 (or git
+commit), with only the features Ferro uses. It's signed with three entitlements:
+Hypervisor.framework, JIT (for x86 emulation) and audio input (for VMs with a microphone). Ferro talks to QEMU over
 a Unix socket in a randomly named directory only your account can open, and QEMU holds the
 VM's run lock, so a VM can't be started twice on the same disk even if Ferro is killed.
 
@@ -51,6 +54,21 @@ Windows 11's install-time checks for them; it changes nothing on the Mac.
 
 For a guest you don't trust, turn off clipboard sharing and networking, and share
 folders read-only or not at all.
+
+**Windows apps (bottles) are not isolated.** A program run in a bottle is an ordinary Mac
+process running as you, through Wine. Wine is a compatibility layer, not a sandbox: a
+Windows program in a bottle can read and change anything your account can, including
+through the `Z:` drive Wine maps to the Mac's `/`. Bottles only keep Windows programs'
+*settings and installs* apart from each other. Run programs you'd trust to run natively,
+and use a Windows VM for anything you don't. Bugs in how Wine runs a program belong to the
+[Wine project](https://wiki.winehq.org/Bugs). Report bugs in how Ferro launches it to us.
+
+**Ferro's Wine download** comes from the GitHub releases where WineHQ publishes its macOS
+builds (`Gcenx/macOS_Wine_builds`). Apple hasn't notarized them. Ferro checks each
+download against the SHA-256 GitHub lists for it and unpacks it with the system's `tar`,
+which refuses absolute paths and `..`. That protects against a corrupted or swapped
+download, but you're still trusting that GitHub release. Ferro only runs Wine from
+absolute paths, and it runs only full paths or a fixed list of Wine's own tools in a bottle.
 
 **On the Mac.** VM bundles under `~/Library/Application Support/Ferro/VMs` hold guest
 disks, saved sessions (the guest's memory) and snapshots. Ferro makes them readable only

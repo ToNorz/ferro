@@ -7,7 +7,9 @@
 //! - `--run <name> [--recovery] [--fresh] [--headless]` runs one VM in its own window
 //! - `--install-macos <name> <ipsw|latest> <cpus> <memory-mib> <disk-bytes>`
 //! - `--install-rosetta`
+//! - `--run-exe <bottle> <program> [args…]` runs a Windows program in a bottle with Wine
 
+mod bottle;
 mod bundle;
 mod config;
 mod gui;
@@ -15,11 +17,14 @@ mod kernel;
 mod machine;
 mod macos;
 mod manager;
+mod pe;
 mod qemu;
 mod runner;
 mod update;
 mod util;
 mod windows;
+mod wine;
+mod wine_install;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -42,6 +47,10 @@ fn main() {
         Some("--run") => run_vm(&args[1..]),
         Some("--install-macos") => install_macos(&args[1..]),
         Some("--install-rosetta") => install_rosetta(),
+        Some("--run-exe") => match &args[1..] {
+            [bottle, program, rest @ ..] => wine::run(bottle, program, rest),
+            _ => Err(anyhow!("usage: --run-exe <bottle> <program> [args…]")),
+        },
         Some("--version") => {
             println!("ferro {}", env!("CARGO_PKG_VERSION"));
             Ok(())

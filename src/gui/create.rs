@@ -238,7 +238,7 @@ impl FerroApp {
                 .gap_2()
                 .justify_end()
                 .child(Button::new("cancel-new").ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                    let page = this.vms.first().map(|v| Page::Vm(v.name.clone())).unwrap_or(Page::Empty);
+                    let page = this.default_page();
                     this.select(page, cx);
                 })))
                 .child(
@@ -379,7 +379,8 @@ impl FerroApp {
         }
         if engine == Engine::Qemu {
             let (label, hint) = match manager::qemu_status(f.arch) {
-                Ok(()) => ("QEMU", "Installed".to_string()),
+                Ok(install) if install.bundled => ("QEMU", "Built into Ferro".to_string()),
+                Ok(install) => ("QEMU", format!("Using {}", install.binary.display())),
                 Err(why) => ("QEMU needed", why),
             };
             rows.push(setting_row(label, Some(hint), div(), cx));

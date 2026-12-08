@@ -1,6 +1,8 @@
 #!/bin/sh
 # Build Ferro.app and package it for release in target/dist:
-#   Ferro-<version>-arm64.zip, Ferro-<version>-arm64.dmg and SHA256SUMS.
+#   Ferro-<version>-arm64.zip, Ferro-<version>-arm64.dmg, SHA256SUMS, and
+#   Ferro-<version>-qemu-sources.tar: the source of the QEMU inside the app, which its
+#   GPL license requires publishing alongside it.
 #
 # Signing and notarization are optional and controlled by environment variables:
 #   FERRO_SIGN_IDENTITY   codesign identity ("Developer ID Application: …"); default "-" (ad hoc)
@@ -26,9 +28,11 @@ submit() {
         --password "$NOTARY_PASSWORD" --wait
 }
 
-scripts/bundle.sh
+scripts/build-qemu.sh
+FERRO_REQUIRE_QEMU=1 scripts/bundle.sh
 rm -rf "$dist"
 mkdir -p "$dist"
+cp target/qemu-sources.tar "$dist/Ferro-$version-qemu-sources.tar"
 
 if $notarize; then
     echo "Notarizing Ferro.app…"
@@ -55,6 +59,6 @@ if $notarize; then
     xcrun stapler staple "$dist/$name.dmg"
 fi
 
-(cd "$dist" && shasum -a 256 "$name.zip" "$name.dmg" > SHA256SUMS)
+(cd "$dist" && shasum -a 256 "$name.zip" "$name.dmg" "Ferro-$version-qemu-sources.tar" > SHA256SUMS)
 echo "Packaged Ferro $version in $dist (signed: $identity, notarized: $notarize):"
 ls -lh "$dist"

@@ -8,6 +8,47 @@ out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- **Windows apps without a VM.** Ferro runs Windows programs (`.exe`, `.msi`, `.bat`,
+  `.lnk`) directly on the Mac with Wine, as CrossOver does. Their Intel code runs through
+  Rosetta 2 and their DirectX graphics through Metal. Programs live in **bottles**, separate
+  Windows setups listed under *Windows Apps* in the sidebar. A bottle's page lists what its
+  installers put in the Start menu, opens Wine's tools, and offers DXVK graphics, MSync, AVX
+  and the Metal HUD. Drop an `.exe` on the window to run it.
+- **Download Wine** fetches WineHQ's macOS build of Wine Staging and checks it against the
+  SHA-256 GitHub lists, since Homebrew no longer offers Wine. A Wine in `/Applications`,
+  Apple's Game Porting Toolkit or `FERRO_WINE_DIR` works too.
+- Before running a program, Ferro reads its header and explains why Wine can't run it if
+  it's 16-bit, DOS, ARM-only or a DLL. It also says when a program needs .NET or
+  DirectX 12, and suggests DXVK for DirectX 9 to 11 games.
+
+- **QEMU is built in.** Ferro.app now ships its own QEMU 11, compiled from source for
+  macOS 14 and later by `scripts/build-qemu.sh`, so x86_64 VMs and the QEMU engine need
+  nothing installed. Each release publishes its complete source as
+  `Ferro-<version>-qemu-sources.tar`. `FERRO_QEMU_DIR` still picks another QEMU.
+- **Wine downloads by itself** the first time you open Windows Apps. A program started
+  meanwhile runs as soon as Wine is ready.
+- **Rosetta installs by itself** when a Windows program or a Linux VM with Rosetta first
+  needs it, through Apple's installer, which asks you to accept Apple's license. Turning
+  on Rosetta for a Linux VM no longer needs a separate Install button.
+
+### Changed
+
+- Ferro's download grows by about 17 MB for the built-in QEMU (about 200 MB installed,
+  most of it the zero padding of QEMU's 64 MB ARM firmware images).
+- A VM suspended on Homebrew's QEMU may cold boot instead of resuming on Ferro's QEMU.
+
+### Fixed
+
+- x86_64 VMs and VMs on the QEMU engine failed to start with QEMU 11, including
+  Homebrew's current QEMU, which rejects the `process=` part of Ferro's `-name` option on macOS.
+
+### Security
+
+- Programs in bottles aren't sandboxed: Wine runs them as you, with access to your files.
+  The README and SECURITY.md say so, and recommend a Windows VM for programs you don't trust.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

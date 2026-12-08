@@ -39,7 +39,7 @@ Ferro runs your VMs on the hypervisor Apple builds into macOS, so there are no k
 extensions to install and nothing slowing your Mac down. The app itself is written in Rust
 and drawn on the GPU, so it opens instantly and stays out of your way. And when you need
 something Apple's hypervisor can't do, like an **x86 Windows or Linux** machine, Ferro
-switches to QEMU behind the scenes and keeps the same simple controls.
+switches to its built-in QEMU behind the scenes and keeps the same simple controls.
 
 It's free and open source, with no account, no subscription and no telemetry.
 
@@ -49,6 +49,8 @@ It's free and open source, with no account, no subscription and no telemetry.
   the same technology behind macOS's own VM support.
 - 🖥️ **Every OS you need.** macOS, Windows 11 and any ARM64 Linux, plus x86_64 Windows and
   Linux through emulation.
+- 🍷 **Windows apps without a VM.** Drop an `.exe` on Ferro and it runs right on your Mac
+  through Wine, the way CrossOver does: no Windows license, no VM to boot.
 - 🪄 **Windows 11 without the hoops.** Ferro gets the installer past its TPM and Secure Boot
   checks for you, and lets you set up a local account without signing in.
 - 🍎 **macOS in one click.** Ferro downloads Apple's latest restore image and installs it while
@@ -57,6 +59,8 @@ It's free and open source, with no account, no subscription and no telemetry.
   off, even after a restart. Take instant snapshots before you try something risky.
 - 🪶 **Light on your Mac.** Disks only take the space the guest actually uses, clones are
   free until they change, and VMs hand memory back to macOS when it runs low.
+- 📦 **Nothing else to install.** QEMU is built in, Wine downloads itself the first time you
+  run a Windows program, and Ferro has macOS add Rosetta the moment something needs it.
 - 🛡️ **Built to stay up.** Every VM runs in its own process. A crashing guest can't take down
   the app or your other VMs, and VMs keep running even if you quit Ferro.
 
@@ -71,6 +75,7 @@ It's free and open source, with no account, no subscription and no telemetry.
 | **Windows 11 on ARM** | Apple Virtualization (experimental), or QEMU with hardware acceleration | Near-native |
 | **Windows 10/11 (x86_64)** | QEMU emulation | Slower, fine for light use |
 | **Linux (x86_64)** | QEMU emulation | Slower, fine for light use |
+| **Windows programs (.exe)** | Wine, without a VM: Intel code through Rosetta 2, DirectX through Metal | Fast for most apps and many games |
 
 ### Feels like a Mac app
 
@@ -92,8 +97,8 @@ It's free and open source, with no account, no subscription and no telemetry.
 - **Instant clones** that share disk space until they diverge.
 - **Disks of any size** that grow later when you need more room.
 - **Shared folders**, **clipboard sharing**, **sound** and **microphone**.
-- **Rosetta for Linux**, so x86 programs run fast inside an ARM64 Linux guest. Ferro can
-  install Rosetta for you.
+- **Rosetta for Linux**, so x86 programs run fast inside an ARM64 Linux guest. Turning it on
+  installs Rosetta on your Mac if it isn't there yet.
 - **Nested virtualization**, so a VM can run VMs of its own.
 - **Recovery mode** for macOS guests.
 
@@ -115,14 +120,12 @@ If a release says it isn't notarized, macOS blocks the first launch. Open it onc
 xattr -dr com.apple.quarantine /Applications/Ferro.app
 ```
 
-### Want x86 or the QEMU engine?
-
-ARM64 guests on Apple's engine need nothing else. For x86_64 VMs, or ARM64 VMs set to the
-QEMU engine, install QEMU once:
-
-```sh
-brew install qemu        # or: sudo port install qemu
-```
+Everything Ferro needs comes with it. QEMU, which runs x86_64 machines and the QEMU
+engine, is inside the app. Wine, for Windows programs, downloads by itself (about 230 MB)
+the first time you run one, so people who only use VMs never download it. Rosetta can't
+ship inside any app because it's part of macOS. When a Windows program or a Linux VM with
+Rosetta needs it, Ferro has Apple's installer add it, and macOS asks you once to accept
+Apple's license.
 
 ### Build from source
 
@@ -132,9 +135,16 @@ compiles its Metal shaders at runtime.
 ```sh
 git clone https://github.com/tonorz/ferro.git
 cd ferro
+scripts/build-qemu.sh             # optional: builds the QEMU that goes inside the app
 scripts/bundle.sh                 # builds and signs target/release/Ferro.app
 open target/release/Ferro.app
 ```
+
+`scripts/build-qemu.sh` compiles QEMU and its libraries from pinned sources for macOS 14 and
+later, into `target/qemu`. It needs Python 3.11 or newer and `pkg-config`
+(`brew install python pkgconf`), and takes a few minutes the first time. Without it,
+`bundle.sh` makes an app without QEMU, which falls back to a QEMU from Homebrew.
+`cargo run` uses `target/qemu` too.
 
 ## Get started in a minute
 
@@ -177,10 +187,59 @@ whether to shut it down, suspend it or force it off.
   without a GPU driver, and no sound. If setup doesn't start, switch *Boot ▸ Engine* to
   QEMU. x86 Windows always runs on QEMU, emulated.
 
+### Windows apps without a VM
+
+Many Windows programs don't need all of Windows. Under **Windows Apps** in the sidebar
+(or ⇧⌘N, or just drop an `.exe` on the window), Ferro runs them directly on your Mac with
+[Wine](https://www.winehq.org), the same technology inside CrossOver. There's no virtual
+PC: the program is a normal Mac process, its Intel code is translated by Rosetta 2 once and
+cached, and its DirectX graphics are translated to Metal.
+
+1. **Nothing to install.** The first time you open Windows Apps, Ferro downloads WineHQ's
+   macOS build of Wine Staging by itself (about 230 MB) and checks it against the SHA-256
+   GitHub lists. If Rosetta isn't on your Mac yet, Ferro has macOS install it, and you
+   accept Apple's license once. A program you start meanwhile runs as soon as both are ready.
+   Homebrew no longer offers Wine, but Ferro also uses one you installed yourself in
+   `/Applications` (`Wine Staging.app` and so on), Apple's Game Porting Toolkit, or the
+   folder in `FERRO_WINE_DIR`.
+2. **Make a bottle.** A bottle is a separate Windows setup with its own C: drive and
+   registry, so programs in one can't break another. Choose an installer when you create it
+   and Ferro runs it straight away.
+3. **Run things.** What installers add to the Start menu shows up under **Programs**. Use
+   **Add Program…** for programs that need no installing, or drop any `.exe`, `.msi`, `.bat`
+   or `.lnk` on a bottle's page to run it there.
+
+Before running a program, Ferro reads its header: it warns about ones Wine can't run
+(16-bit, DOS, ARM-only or DLLs) and points out ones that need .NET or DirectX 12.
+
+**Graphics & Performance**, per bottle:
+
+- **Graphics: Automatic** uses Wine's own DirectX translation, or D3DMetal (DirectX 11 and
+  12 straight to Metal) on Wine builds that include Apple's Game Porting Toolkit.
+  **DXVK** runs DirectX 9 to 11 over Vulkan and MoltenVK, which is often much faster in
+  games. Download a [DXVK-macOS](https://github.com/Gcenx/DXVK-macOS/releases) release,
+  unpack it and choose its folder. Ferro copies it into the bottle when a program starts.
+- **MSync** (on by default) is CrossOver's faster thread synchronization, on Wine builds
+  that have it.
+- **AVX** has Rosetta report AVX and AVX2 (macOS 15 and later), which some recent games need.
+- **Metal HUD** shows the frame rate and GPU time.
+
+Ferro also turns off Wine's debug logging, which otherwise slows every call that logs.
+To troubleshoot, set `FERRO_WINE_DEBUG` (for example to `err+all`) and use **Open Log**
+on the bottle's page. **Quit All** asks every program in a bottle to close. Press it again,
+or **Force Quit**, to stop them at once.
+
+Not everything works: programs with kernel-level anti-cheat or copy protection, and some
+newer games, won't run in Wine. For those, use a Windows VM. Check the
+[Wine AppDB](https://appdb.winehq.org) for how well a program runs.
+
 ### Emulation and the QEMU engine
 
-Ferro looks for QEMU in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and your
-`PATH`. Set `FERRO_QEMU_DIR` to use another QEMU. QEMU opens its own window for the VM. Use
+Ferro comes with QEMU 11, built for macOS 14 and later with just what Ferro uses: the ARM64
+and x86_64 machines, Hypervisor.framework, the Cocoa display, CoreAudio, user-mode
+networking and 9p shared folders. Set `FERRO_QEMU_DIR` to use another QEMU. If Ferro's own
+copy is missing, it looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and
+your `PATH`. QEMU opens its own window for the VM. Use
 Ferro's **Shut Down**, **Suspend** and **Force Stop**: closing QEMU's window turns the VM
 off at once.
 
@@ -203,7 +262,7 @@ VM's disk until it changes. Shut down or suspend the VM before taking or restori
 - **Shared folders (Linux):** `sudo mount -t virtiofs ferro /mnt`. Each shared folder is a
   subfolder there. macOS guests mount shares automatically at `/Volumes/My Shared Files`.
 - **Clipboard (Linux):** install `spice-vdagent`; it needs a desktop session.
-- **Rosetta (Linux):** turn it on under *Integration* (Ferro can install Rosetta for you), then
+- **Rosetta (Linux):** turn it on under *Integration* (Ferro installs Rosetta if needed), then
   in the guest run `mount -t virtiofs rosetta /mnt/rosetta` and register
   `/mnt/rosetta/rosetta` with binfmt.
 - **More disk:** type a new size and press **Grow Disk**, then grow the partition in the
@@ -231,6 +290,9 @@ guest can reach on your Mac depends on its settings:
   features built on them aren't available inside the guest.
 - **Saved states** (a suspended VM) are loaded by the hypervisor on resume. Don't resume a
   VM bundle someone else gave you; discard its saved state first.
+- **Windows apps in bottles aren't isolated.** Wine isn't a sandbox: a program in a bottle
+  runs as you and can reach all your files, like any app you install. Only run programs you
+  trust there, and use a Windows VM for the rest.
 
 See [SECURITY.md](SECURITY.md) for the full security model and how to report a vulnerability.
 
@@ -239,7 +301,10 @@ See [SECURITY.md](SECURITY.md) for the full security model and how to report a v
 - x86_64 guests are emulated by QEMU, so they're much slower than ARM64 guests. For x86
   *programs* inside an ARM64 Linux guest, Rosetta is far faster.
 - Windows on Apple's Virtualization framework is experimental: no GPU or sound drivers.
-- Ferro doesn't ship QEMU; install it yourself to use emulation.
+- VMs suspended while running on Homebrew's QEMU may not resume on Ferro's built-in QEMU,
+  which is a different version. They cold boot instead.
+- Wine runs many Windows programs but not all of them. Anything with kernel-level
+  anti-cheat needs a real Windows VM, and so do ARM-only Windows programs.
 - Bridged networking needs an entitlement only Apple can grant, so only NAT is offered.
 - No USB device passthrough, and no live snapshots: suspend or shut down a VM to snapshot it.
 
@@ -247,16 +312,18 @@ See [SECURITY.md](SECURITY.md) for the full security model and how to report a v
 
 Ferro's interface is built with **[GPUI](https://www.gpui.rs)**, Zed's GPU-accelerated UI
 framework. VMs run on **Virtualization.framework**, or on **QEMU** with
-Hypervisor.framework acceleration for ARM64 and full emulation for x86_64.
+Hypervisor.framework acceleration for ARM64 and full emulation for x86_64. Windows
+programs run on **Wine**, without a VM.
 
 ```
 src/
   main.rs       Entry point: opens the app, or runs an internal child task (below)
   gui/          The GPUI app
     mod.rs        App setup, state, 2 Hz refresh from disk, VM actions, macOS install jobs
-    sidebar.rs    VM list
+    sidebar.rs    VM and bottle lists
     detail.rs     VM page: controls and settings
     create.rs     New VM page
+    apps.rs       Windows apps: bottle page, new bottle page, Wine download progress
     widgets.rs    Setting cards, steppers, banners, progress page
   manager.rs    VM operations: create, start, signal, clone, delete, resize, snapshots, IP lookup
   machine.rs    VmConfig -> VZVirtualMachineConfiguration (all the virtual devices)
@@ -264,6 +331,10 @@ src/
   macos.rs      macOS guests: restore image download, platform setup, installer, progress protocol
   windows.rs    Windows guests: the setup disk that gets Windows 11 past its TPM checks
   qemu.rs       The QEMU engine: finds QEMU, builds its command line, controls it over QMP
+  wine.rs       The Wine engine: finds Wine, sets up a bottle's environment, runs and stops programs
+  wine_install.rs  Ferro's own Wine: downloads, verifies and unpacks WineHQ's macOS build
+  bottle.rs     Bottles on disk: settings, Wine prefix, Start menu programs, run lock
+  pe.rs         Reads Windows programs' headers: CPU, console or windowed, .NET, DirectX
   update.rs     In-app updates: checks GitHub releases, verifies and installs the new app
   kernel.rs     Unpacks gzip / EFI-zboot Linux kernels for direct kernel boot
   bundle.rs     VM bundles on disk, run locks, sparse disks, APFS clones
@@ -279,17 +350,27 @@ to do that work:
 |---|---|
 | `ferro --run <name> [--recovery] [--fresh] [--headless]` | Runs one VM in its own window (or headless with a serial console), or runs QEMU for it |
 | `ferro --install-macos <name> <ipsw\|latest> <cpus> <mem-MiB> <disk-bytes>` | Installs macOS and streams `@phase` / `@progress` / `@done` / `@error` lines back to the app |
-| `ferro --install-rosetta` | Installs Rosetta for Linux |
+| `ferro --install-rosetta` | Installs Rosetta (with Apple's installer and license prompt) |
+| `ferro --run-exe <bottle> <program> [args…]` | Runs a Windows program in a bottle with Wine |
 
 Each VM process holds an exclusive `flock` on its bundle, so a VM can't be started twice
 and corrupt its disk. The app controls running VMs with signals: SIGTERM asks the guest to
 shut down, SIGUSR1 suspends it, and SIGUSR2 forces it off. For QEMU VMs, `ferro --run` starts
 QEMU as its child and turns these signals into QMP commands over a private Unix socket.
 
+Bottles work the same way. The first `ferro --run-exe` in a bottle holds its lock and stays
+until every Windows program in it has exited (`wineserver -w`), so a launcher that starts a
+game and quits still shows as running. It turns SIGTERM into ending the Windows session
+(`wineboot --end-session`) and SIGUSR2 into `wineserver -k`.
+
 **VM bundles** live in `~/Library/Application Support/Ferro/VMs/<name>.ferrovm/`. Each one
 holds `config.json`, `disk.img` (a sparse raw image), the EFI variables or macOS platform
 files, a machine identifier, any saved state, `snapshots/`, and `console.log` (the serial
 console). Set `FERRO_HOME` to keep VMs somewhere else.
+
+**Bottles** live in `~/Library/Application Support/Ferro/Bottles/<name>.ferrobottle/`, each
+holding `bottle.json`, the Wine prefix in `prefix/`, and `run.log`. Ferro's own Wine is in
+`~/Library/Application Support/Ferro/Wine/`. With `FERRO_HOME` set, both move into it.
 
 **Signing.** Virtualization.framework only runs binaries signed with the
 `com.apple.security.virtualization` entitlement. `cargo run` signs the binary through
@@ -314,6 +395,12 @@ Ferro is licensed under either of
 
 at your option. Unless you state otherwise, any contribution you submit for inclusion in
 Ferro is licensed as above, without any additional terms or conditions.
+
+Ferro.app includes [QEMU](https://www.qemu.org), which is free software under the GNU GPL,
+version 2, along with glib (LGPL 2.1+), pixman (MIT) and libslirp (BSD). Their licenses are
+in `Ferro.app/Contents/Resources/qemu/LICENSES`, and each release publishes their complete
+source as `Ferro-<version>-qemu-sources.tar`. Wine, which Ferro downloads separately, is
+under the LGPL 2.1+.
 
 The Ferro name and logo (`assets/`) identify this project; please don't use them in a way
 that suggests your fork or product is the official Ferro.

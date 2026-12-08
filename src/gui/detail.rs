@@ -512,24 +512,25 @@ impl FerroApp {
                 cx,
             ));
             let availability = machine::rosetta_availability();
-            let control = if availability == "not installed" {
-                Button::new("install-rosetta")
-                    .small()
-                    .label(if self.rosetta_installing() { "Installing…" } else { "Install Rosetta" })
-                    .disabled(self.rosetta_installing())
-                    .on_click(cx.listener(|this, _, _, cx| this.install_rosetta(cx)))
-                    .into_any_element()
-            } else {
-                toggle("rosetta", c.rosetta, |c, v| c.rosetta = v, cx)
-                    .disabled(availability != "installed")
-                    .into_any_element()
-            };
+            let name = vm.name.clone();
+            // Turning it on installs Rosetta on the Mac first if it isn't there yet.
+            let control = Switch::new("rosetta").checked(c.rosetta).disabled(availability == "not supported").on_click(
+                cx.listener(move |this, on: &bool, _, cx| {
+                    let on = *on;
+                    if on && machine::rosetta_availability() == "not installed" {
+                        this.install_rosetta(cx);
+                    }
+                    this.edit(&name, |c| c.rosetta = on, cx)
+                }),
+            );
             rows.push(setting_row(
                 "Rosetta",
-                Some(if c.rosetta {
-                    format!("Run x86_64 Linux programs. In the guest: mount -t virtiofs {ROSETTA_TAG} /mnt/rosetta, then register it with binfmt")
-                } else {
-                    "Run x86_64 Linux binaries in this ARM64 guest".to_string()
+                Some(match (c.rosetta, self.rosetta_installing()) {
+                    (_, true) => "Installing Rosetta on this Mac…".to_string(),
+                    (true, false) => format!(
+                        "Run x86_64 Linux programs. In the guest: mount -t virtiofs {ROSETTA_TAG} /mnt/rosetta, then register it with binfmt"
+                    ),
+                    (false, false) => "Run x86_64 Linux binaries in this ARM64 guest".to_string(),
                 }),
                 control,
                 cx,

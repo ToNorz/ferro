@@ -1,4 +1,4 @@
-//! The VM list on the left of the window.
+//! The VM and bottle lists on the left of the window.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
@@ -42,6 +42,37 @@ impl FerroApp {
         });
         rows.extend(job_rows);
 
+        let bottle_rows: Vec<AnyElement> = self
+            .bottles
+            .iter()
+            .map(|b| {
+                let selected = self.page == Page::Bottle(b.name.clone());
+                let status = b.status();
+                let label = if b.running.is_some() { "Running" } else { "Ready" };
+                let icon = FerroApp::os_icon(GuestOs::Windows);
+                self.sidebar_row(
+                    &b.name,
+                    icon,
+                    status_color(status, cx),
+                    label.into(),
+                    selected,
+                    Page::Bottle(b.name.clone()),
+                    cx,
+                )
+            })
+            .collect();
+        let heading = |text: &'static str| {
+            div()
+                .px_2()
+                .pt_2()
+                .pb_1p5()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let none = || div().px_2().py_1().text_sm().text_color(theme.muted_foreground);
+
         v_flex()
             .w(px(260.))
             .h_full()
@@ -78,16 +109,6 @@ impl FerroApp {
                     ),
             )
             .child(
-                div()
-                    .px_4()
-                    .pt_2()
-                    .pb_1p5()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child("VIRTUAL MACHINES"),
-            )
-            .child(
                 v_flex()
                     .id("vm-list")
                     .flex_1()
@@ -95,10 +116,21 @@ impl FerroApp {
                     .overflow_y_scroll()
                     .px_2()
                     .gap_0p5()
+                    .child(heading("VIRTUAL MACHINES"))
                     .children(rows)
-                    .when(self.vms.is_empty() && self.jobs.is_empty(), |d| {
-                        d.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("None"))
-                    }),
+                    .when(self.vms.is_empty() && self.jobs.is_empty(), |d| d.child(none().child("None")))
+                    .child(
+                        h_flex().mt_3().justify_between().child(heading("WINDOWS APPS")).child(
+                            Button::new("sidebar-new-bottle")
+                                .icon(IconName::Plus)
+                                .ghost()
+                                .xsmall()
+                                .tooltip("Run Windows Apps (⇧⌘N)")
+                                .on_click(cx.listener(|this, _, window, cx| this.open_new_bottle(None, window, cx))),
+                        ),
+                    )
+                    .when(bottle_rows.is_empty(), |d| d.child(none().child("Run .exe files without a VM")))
+                    .children(bottle_rows),
             )
             .child(
                 div()
@@ -124,8 +156,13 @@ impl FerroApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        // A VM and a bottle may share a name, but not an element id.
+        let id = match &page {
+            Page::Bottle(_) => format!("bottle-row-{name}"),
+            _ => format!("row-{name}"),
+        };
         h_flex()
-            .id(SharedString::from(format!("row-{name}")))
+            .id(SharedString::from(id))
             .px_2()
             .py_1p5()
             .gap_2p5()

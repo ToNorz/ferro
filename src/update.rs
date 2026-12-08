@@ -186,7 +186,7 @@ pub fn clean_up() {
     }
 }
 
-fn curl(args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("curl").args(["-fsSL", "--max-time", "300"]).args(args).output().context("running curl")?;
     if !out.status.success() {
         bail!("couldn't reach GitHub: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -194,7 +194,7 @@ fn curl(args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn run(program: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn run(program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program).args(args).output().with_context(|| format!("running {program}"))?;
     if !out.status.success() {
         bail!("{program} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -202,7 +202,7 @@ fn run(program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn path_str(path: &Path) -> Result<&str> {
+pub(crate) fn path_str(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| anyhow!("{} isn't valid UTF-8", path.display()))
 }
 

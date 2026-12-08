@@ -35,6 +35,10 @@ Rebuilding replaces the binary with an unsigned one. The app starts each VM by r
 own binary, so a VM started after an unsigned rebuild fails with an entitlement error.
 Restart the app with `cargo run` after rebuilding.
 
+x86_64 VMs and the QEMU engine use the QEMU that ships inside Ferro.app. To build it,
+run `scripts/build-qemu.sh` once (it needs Python 3.11+ and `pkg-config`; see the README).
+It goes into `target/qemu`, which `cargo run` and `scripts/bundle.sh` pick up.
+
 To try things without touching your real VMs, point Ferro at another folder:
 
 ```sh
@@ -91,14 +95,20 @@ pushing a tag; `.github/workflows/release.yml` does the rest. To release version
    git push origin main vX.Y.Z
    ```
 
+`scripts/package.sh` builds QEMU with `scripts/build-qemu.sh` first, which takes a few
+minutes the first time. Bumping a version in that script (QEMU's or a library's) needs its
+new SHA-256 too; Homebrew's formula for it lists one.
+
 The workflow then:
 
 - refuses the tag unless its commit is on `main`, it matches `Cargo.toml`, and
   `CHANGELOG.md` has a section for the version;
 - runs `cargo fmt --check`, clippy and the tests;
-- builds `Ferro.app`, signs it, and notarizes it when signing secrets are set;
-- packages `Ferro-X.Y.Z-arm64.dmg`, `Ferro-X.Y.Z-arm64.zip` and `SHA256SUMS`, and attests
-  their build provenance;
+- builds QEMU from source (cached until `scripts/build-qemu.sh` changes);
+- builds `Ferro.app` with QEMU inside, signs it, and notarizes it when signing secrets are set;
+- packages `Ferro-X.Y.Z-arm64.dmg`, `Ferro-X.Y.Z-arm64.zip`, `SHA256SUMS` and
+  `Ferro-X.Y.Z-qemu-sources.tar` (the source of the QEMU inside the app), and attests the
+  app's build provenance;
 - publishes a GitHub release with that version's changelog section as its notes.
 
 A version with a suffix, such as `vX.Y.Z-beta.1`, is published as a pre-release.

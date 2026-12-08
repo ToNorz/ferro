@@ -100,6 +100,21 @@ jobs:
           fi
           echo "FERRO_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
+      # Ferro.app ships a QEMU built from source for macOS 14+ (scripts/build-qemu.sh). It
+      # takes a while, so a build is reused until the script changes.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install QEMU build tools
+        run: brew install pkgconf
+      - name: Cache Ferro's QEMU
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/qemu
+            target/qemu-sources.tar
+          key: ferro-qemu-${{ hashFiles('scripts/build-qemu.sh') }}
+
       - name: Build, sign and package
         env:
           NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
@@ -136,6 +151,7 @@ jobs:
             "target/dist/Ferro-$VERSION-arm64.dmg" \
             "target/dist/Ferro-$VERSION-arm64.zip" \
             target/dist/SHA256SUMS \
+            "target/dist/Ferro-$VERSION-qemu-sources.tar" \
             --verify-tag --title "Ferro $VERSION" --notes-file "$RUNNER_TEMP/notes.md" $flags
 
       - name: Remove signing keychain

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- ARM64 guests run on Hypervisor.framework (-accel hvf). -->
+	<key>com.apple.security.hypervisor</key>
+	<true/>
+	<!-- x86_64 guests are emulated by TCG, which writes and runs code at run time (MAP_JIT).
+	     The hardened runtime of Developer ID builds forbids that without this. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<!-- VMs with a microphone turned on: the hardened runtime blocks audio input otherwise. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

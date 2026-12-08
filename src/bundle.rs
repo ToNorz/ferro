@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::{CONFIG_VERSION, GuestOs, VmConfig};
 
@@ -42,7 +42,7 @@ pub fn validate_name(name: &str) -> Result<()> {
         && !name.starts_with('.')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
-        bail!("invalid VM name {name:?}: use letters, digits, '-', '_' or '.'");
+        bail!("invalid name {name:?}: use letters, digits, '-', '_' or '.'");
     }
     Ok(())
 }
@@ -200,31 +200,15 @@ impl Bundle {
 
     /// PID of the process currently running this VM, if any.
     pub fn running_pid(&self) -> Option<i32> {
-        let mut file = File::open(self.lock_path()).ok()?;
-        // If we can grab the lock, nobody is running the VM.
-        let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
-        if r == 0 {
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-            return None;
-        }
-        let mut s = String::new();
-        file.read_to_string(&mut s).ok()?;
-        s.trim().parse().ok()
+        lock_holder(&self.lock_path())
     }
 
     /// Take the exclusive run lock. Held until the returned guard (and process) goes away.
     pub fn lock(&self) -> Result<RunLock> {
-        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(self.lock_path())?;
-        let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if r != 0 {
+        try_lock(&self.lock_path())?.ok_or_else(|| {
             let pid = self.running_pid().map(|p| format!(" (pid {p})")).unwrap_or_default();
-            bail!("VM {:?} is already running{pid}", self.name());
-        }
-        file.set_len(0)?;
-        file.rewind()?;
-        write!(file, "{}", std::process::id())?;
-        file.flush()?;
-        Ok(RunLock { _file: file })
+            anyhow!("VM {:?} is already running{pid}", self.name())
+        })
     }
 
     /// Make the bundle private to this user: disks, saved states and snapshots hold the
@@ -240,6 +224,40 @@ impl Bundle {
         }
         Ok(())
     }
+}
+
+/// PID of the process holding the run lock file at `path`, if any process does.
+pub fn lock_holder(path: &Path) -> Option<i32> {
+    let mut file = File::open(path).ok()?;
+    // If we can grab the lock, nobody holds it.
+    let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+    if r == 0 {
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        return None;
+    }
+    let mut s = String::new();
+    file.read_to_string(&mut s).ok()?;
+    s.trim().parse().ok()
+}
+
+/// Take the exclusive run lock file at `path` and record this process's PID in it, or
+/// return `None` if another process holds it. Held until the guard (and process) goes away.
+pub fn try_lock(path: &Path) -> Result<Option<RunLock>> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Ok(None);
+    }
+    file.set_len(0)?;
+    file.rewind()?;
+    write!(file, "{}", std::process::id())?;
+    file.flush()?;
+    Ok(Some(RunLock { _file: file }))
 }
 
 pub struct RunLock {

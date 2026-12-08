@@ -4,8 +4,9 @@
 //! Rust that can boot Windows or a modern Linux desktop. So for x86_64 guests, and for
 //! ARM64 guests whose owner picks this engine, Ferro starts QEMU and drives it: ARM64
 //! guests get Hypervisor.framework acceleration (`-accel hvf`, near native speed) and
-//! x86_64 guests are emulated with QEMU's TCG (slower). QEMU comes from Homebrew or
-//! MacPorts; Ferro looks for it in the usual places and reports how to install it.
+//! x86_64 guests are emulated with QEMU's TCG (slower). Ferro.app ships its own QEMU,
+//! built for macOS 14 and later by `scripts/build-qemu.sh`, so nothing needs installing;
+//! a QEMU from Homebrew or MacPorts is used only if that copy is missing.
 //!
 //! As with the Apple engine, `ferro --run` holds the bundle's run lock and the app
 //! controls it with signals. This module turns those into QMP commands over a private
@@ -32,7 +33,7 @@ use crate::config::{Arch, GuestOs, NetworkMode, VmConfig};
 /// The VM's own copy of the firmware's variable store (boot entries and settings).
 pub const VARS_FILE: &str = "qemu-vars.fd";
 
-pub const INSTALL_HINT: &str = "Install QEMU with Homebrew (brew install qemu) or MacPorts (sudo port install qemu)";
+pub const INSTALL_HINT: &str = "Ferro's built-in QEMU is missing from this copy of Ferro. Reinstall Ferro, or install QEMU with Homebrew (brew install qemu)";
 
 fn status(msg: &str) {
     eprintln!("\x1b[2m[ferro]\x1b[0m {msg}");
@@ -46,6 +47,10 @@ pub struct Install {
     pub firmware_code: PathBuf,
     /// An empty variable store, copied into each new VM.
     pub firmware_vars: PathBuf,
+    /// Where QEMU's firmware and option ROMs are.
+    pub data_dir: PathBuf,
+    /// Whether it's the QEMU that comes with Ferro.
+    pub bundled: bool,
 }
 
 fn binary_name(arch: Arch) -> &'static str {
@@ -63,11 +68,21 @@ fn firmware_names(arch: Arch) -> (&'static str, &'static str) {
     }
 }
 
-/// Directories to search for QEMU. Apps opened from Finder get a minimal PATH, so the
-/// Homebrew and MacPorts locations are listed explicitly.
+/// The QEMU that comes with Ferro: `Ferro.app/Contents/Resources/qemu/bin`, or for a
+/// development build, the `target/qemu/bin` that `scripts/build-qemu.sh` makes.
+fn bundled_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let above = exe.parent()?.parent()?;
+    [above.join("Resources/qemu/bin"), above.join("qemu/bin")].into_iter().find(|d| d.is_dir())
+}
+
+/// Directories to search for QEMU: an explicit `FERRO_QEMU_DIR`, then Ferro's own, then
+/// Homebrew's and MacPorts'. Apps opened from Finder get a minimal PATH, so those
+/// locations are listed explicitly.
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         std::env::var_os("FERRO_QEMU_DIR").map(PathBuf::from).filter(|d| d.is_absolute()).into_iter().collect();
+    dirs.extend(bundled_dir());
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
     if let Some(path) = std::env::var_os("PATH") {
         // Relative entries such as "." would run whatever is in the working directory.
@@ -93,7 +108,8 @@ pub fn find(arch: Arch) -> Result<Install> {
         .filter_map(|b| b.parent()?.parent().map(|prefix| prefix.join("share/qemu")))
         .find(|d| d.join(code).is_file())
         .ok_or_else(|| anyhow!("found {} but not its UEFI firmware ({code})", binary.display()))?;
-    Ok(Install { binary, firmware_code: share.join(code), firmware_vars: share.join(vars) })
+    let bundled = bundled_dir().is_some_and(|d| binary.parent() == Some(d.as_path()));
+    Ok(Install { binary, firmware_code: share.join(code), firmware_vars: share.join(vars), data_dir: share, bundled })
 }
 
 /// `aa:bb:cc:dd:ee:ff`, hex digits only.
@@ -161,7 +177,8 @@ pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
 
-    push(&["-name", &format!("{},process=ferro-{}", cfg.name, cfg.name)]);
+    // Just the name: QEMU 11 refuses `process=` on macOS, which can't rename a process.
+    push(&["-name", &cfg.name]);
     if x86 {
         // TCG: QEMU translates x86 code into ARM64 code. One host thread per guest CPU.
         push(&["-machine", "q35", "-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max"]);
@@ -169,6 +186,8 @@ pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
         push(&["-machine", "virt", "-accel", "hvf", "-cpu", "host"]);
     }
     push(&["-smp", &cfg.cpus.to_string(), "-m", &format!("{}M", cfg.memory_mib)]);
+    // Where to find option ROMs and BIOS pieces, wherever this QEMU has been moved to.
+    push(&["-L", &l.install.data_dir.to_string_lossy()]);
     // UEFI firmware, with the VM's own variable store.
     push(&["-drive", &format!("if=pflash,format=raw,unit=0,readonly=on,file={}", opt(&l.install.firmware_code))]);
     push(&["-drive", &format!("if=pflash,format=raw,unit=1,file={}", opt(l.vars))]);
@@ -499,7 +518,8 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
             incoming: resume.then_some(state_file.as_path()),
         };
         // Paths that aren't absolute could be read by QEMU as a protocol, such as nbd:.
-        let paths = [&install.firmware_code, &vars, &disk, &state_file, &console_log, &shared.qmp_socket];
+        let paths =
+            [&install.firmware_code, &install.data_dir, &vars, &disk, &state_file, &console_log, &shared.qmp_socket];
         if let Some(p) = paths.into_iter().chain(media.iter().map(|(p, _)| p)).find(|p| !p.is_absolute()) {
             bail!("{} is not an absolute path", p.display());
         }
@@ -605,6 +625,8 @@ mod tests {
             binary: "/opt/homebrew/bin/qemu".into(),
             firmware_code: "/fw/code.fd".into(),
             firmware_vars: "/fw/vars.fd".into(),
+            data_dir: "/fw".into(),
+            bundled: false,
         };
         let l = Launch {
             install: &install,
@@ -630,6 +652,8 @@ mod tests {
         let media = [(PathBuf::from("/isos/Win11.iso"), true), (PathBuf::from("/vm/windows-setup.img"), true)];
         let line = launch_line(&cfg, &media, None);
         assert!(line.contains("-machine q35 -accel tcg"));
+        assert!(line.contains("-L /fw "));
+        assert!(line.starts_with("-name win -machine"), "no process= suboption: QEMU 11 rejects it on macOS");
         assert!(line.contains("ide-hd,drive=disk0,bus=ide.0"));
         assert!(line.contains("ide-cd,drive=media0,bus=ide.1"));
         assert!(line.contains("usb-storage,drive=media1"));

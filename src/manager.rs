@@ -118,8 +118,8 @@ pub fn create_vm(vm: NewVm) -> Result<()> {
 
 /// Whether the QEMU engine can run guests of this architecture on this Mac, and if
 /// not, why.
-pub fn qemu_status(arch: Arch) -> Result<(), String> {
-    crate::qemu::find(arch).map(|_| ()).map_err(|e| format!("{e:#}"))
+pub fn qemu_status(arch: Arch) -> Result<crate::qemu::Install, String> {
+    crate::qemu::find(arch).map_err(|e| format!("{e:#}"))
 }
 
 /// Load, modify and save a VM's config.
@@ -426,9 +426,8 @@ pub fn spawn_rosetta_install() -> Result<Child> {
         .context("launching Rosetta installer")
 }
 
-/// Last few lines of a VM's run log, for error reports.
-pub fn run_log_tail(name: &str) -> String {
-    let path = Bundle::path_for(name).join("run.log");
+/// Last few lines of a VM's or bottle's run log, for error reports.
+pub fn log_tail(path: &Path) -> String {
     let log = fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(4)..]
@@ -493,6 +492,9 @@ mod tests {
         delete_snapshot("snap", &id).unwrap();
         assert!(snapshots(&b).is_empty());
         assert!(restore_snapshot("snap", "../x").is_err());
-        let _ = fs::remove_dir_all(&home);
+        // Only this test's VMs: bottle tests share the same FERRO_HOME and run alongside.
+        delete("snap").unwrap();
+        delete(&copy).unwrap();
+        let _ = fs::remove_dir(&home);
     }
 }

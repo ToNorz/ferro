@@ -255,12 +255,27 @@ impl FerroApp {
                     .child("Install Linux or Windows from an ISO, or macOS from an Apple restore image."),
             )
             .child(
-                Button::new("empty-new")
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Or run a Windows program directly: drop an .exe here."),
+            )
+            .child(
+                h_flex()
                     .mt_3()
-                    .primary()
-                    .icon(IconName::Plus)
-                    .label("New Virtual Machine")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new(window, cx))),
+                    .gap_2()
+                    .child(
+                        Button::new("empty-new")
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label("New Virtual Machine")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_new(window, cx))),
+                    )
+                    .child(
+                        Button::new("empty-new-bottle")
+                            .label("Run Windows Apps")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_new_bottle(None, window, cx))),
+                    ),
             )
     }
 
