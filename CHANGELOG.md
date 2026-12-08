@@ -8,6 +8,8 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 
 - **Windows apps without a VM.** Ferro runs Windows programs (`.exe`, `.msi`, `.bat`,
@@ -172,7 +174,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/tonorz/ferro/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonorz/ferro/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/tonorz/ferro/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tonorz/ferro/compare/v0.1.1...v0.2.0
