@@ -1,0 +1,348 @@
+//! Building a VM and running it to completion.
+//!
+//! [`Vm::new`] lays out guest RAM, loads the kernel, builds the devices and the device tree.
+//! [`Vm::run`] starts one thread per vCPU and returns when the guest powers off or resets,
+//! or something stops it. [`VmHandle`] controls a running VM from other threads.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::arch::aarch64::linux::{self, BootLayout};
+use crate::arch::aarch64::sysreg::{affinity_of, mpidr_affinity};
+use crate::arch::aarch64::{fdt, psci};
+use crate::devices::bus::MmioBus;
+use crate::devices::gic::{Gic, GicDistributor, GicRedistributors};
+use crate::devices::irq::IrqLine;
+use crate::devices::pl011::Pl011;
+use crate::devices::pl031::Pl031;
+use crate::hypervisor::{Hypervisor, Kick};
+use crate::layout::{self, spi, spi_intid};
+use crate::memory::GuestMemory;
+use crate::spec::VmSpec;
+use crate::{Result, entropy, vcpu};
+
+/// Why a VM stopped running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitReason {
+    /// The guest powered off.
+    PowerOff,
+    /// The guest asked to restart. Build a new VM to boot it again.
+    Reset,
+    /// [`VmHandle::stop`] stopped it.
+    Stopped,
+}
+
+/// A vCPU's power state, which PSCI changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Power {
+    Off,
+    /// `CPU_ON` was called (or it's the boot vCPU); its thread hasn't started it yet.
+    Starting {
+        entry: u64,
+        context: u64,
+    },
+    On,
+}
+
+/// Wakes a vCPU thread that's sleeping in `WFI`.
+#[derive(Default)]
+pub(crate) struct Doorbell {
+    rung: Mutex<bool>,
+    cond: Condvar,
+}
+
+impl Doorbell {
+    pub(crate) fn ring(&self) {
+        *self.rung.lock().expect("doorbell lock poisoned") = true;
+        self.cond.notify_all();
+    }
+
+    /// Forget earlier rings. Call before checking whether to sleep, then [`Doorbell::wait`],
+    /// so a ring in between isn't lost.
+    pub(crate) fn clear(&self) {
+        *self.rung.lock().expect("doorbell lock poisoned") = false;
+    }
+
+    /// Sleep until rung or until `timeout` passes.
+    pub(crate) fn wait(&self, timeout: Option<Duration>) {
+        let rung = self.rung.lock().expect("doorbell lock poisoned");
+        let mut rung = match timeout {
+            Some(t) => self.cond.wait_timeout_while(rung, t, |r| !*r).expect("doorbell lock poisoned").0,
+            None => self.cond.wait_while(rung, |r| !*r).expect("doorbell lock poisoned"),
+        };
+        *rung = false;
+    }
+}
+
+/// Makes a vCPU notice something: kicks it out of the guest and rings its doorbell, in
+/// case it's in `WFI`.
+pub(crate) struct CpuWaker {
+    pub(crate) hv: Arc<dyn Kick>,
+    pub(crate) doorbell: Arc<Doorbell>,
+}
+
+impl Kick for CpuWaker {
+    fn kick(&self) {
+        self.hv.kick();
+        self.doorbell.ring();
+    }
+}
+
+/// One vCPU's shared state.
+pub(crate) struct CpuSlot {
+    power: Mutex<Power>,
+    power_changed: Condvar,
+    pub(crate) doorbell: Arc<Doorbell>,
+    waker: Mutex<Option<Arc<CpuWaker>>>,
+}
+
+impl CpuSlot {
+    fn new(power: Power) -> CpuSlot {
+        CpuSlot {
+            power: Mutex::new(power),
+            power_changed: Condvar::new(),
+            doorbell: Arc::new(Doorbell::default()),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn power(&self) -> MutexGuard<'_, Power> {
+        self.power.lock().expect("vCPU power lock poisoned")
+    }
+
+    pub(crate) fn set_waker(&self, waker: Arc<CpuWaker>) {
+        *self.waker.lock().expect("vCPU waker lock poisoned") = Some(waker);
+    }
+
+    fn wake(&self) {
+        match &*self.waker.lock().expect("vCPU waker lock poisoned") {
+            Some(waker) => waker.kick(),
+            None => self.doorbell.ring(),
+        }
+    }
+}
+
+/// How the VM ended, recorded by whichever thread ended it first.
+enum Outcome {
+    Exit(ExitReason),
+    Error(crate::Error),
+}
+
+/// Everything the vCPU threads share: memory, devices, and vCPU states.
+pub(crate) struct Machine {
+    pub(crate) memory: Arc<GuestMemory>,
+    pub(crate) bus: MmioBus,
+    pub(crate) gic: Arc<Gic>,
+    pub(crate) uart: Arc<Mutex<Pl011>>,
+    pub(crate) cpus: Vec<CpuSlot>,
+    pub(crate) boot: BootLayout,
+    stopping: AtomicBool,
+    outcome: Mutex<Option<Outcome>>,
+}
+
+impl Machine {
+    /// Whether the VM is shutting down; every vCPU thread should return.
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// End the VM: record why (unless something already did) and make every vCPU notice.
+    pub(crate) fn request_exit(&self, reason: ExitReason) {
+        self.finish(Outcome::Exit(reason));
+    }
+
+    /// End the VM because of an error.
+    pub(crate) fn fail(&self, error: crate::Error) {
+        log::error!("{error}");
+        self.finish(Outcome::Error(error));
+    }
+
+    fn finish(&self, outcome: Outcome) {
+        self.outcome.lock().expect("outcome lock poisoned").get_or_insert(outcome);
+        self.stopping.store(true, Ordering::SeqCst);
+        for slot in &self.cpus {
+            // Take the power lock so a thread about to wait for CPU_ON sees `stopping`.
+            drop(slot.power());
+            slot.power_changed.notify_all();
+            slot.wake();
+        }
+    }
+
+    /// Block until vCPU `index` is turned on, then mark it on. Returns where to start, or
+    /// `None` if the VM is stopping.
+    pub(crate) fn wait_for_power_on(&self, index: usize) -> Option<(u64, u64)> {
+        let slot = &self.cpus[index];
+        let mut power = slot.power();
+        loop {
+            if self.stopping() {
+                return None;
+            }
+            if let Power::Starting { entry, context } = *power {
+                *power = Power::On;
+                return Some((entry, context));
+            }
+            power = slot.power_changed.wait(power).expect("vCPU power lock poisoned");
+        }
+    }
+
+    /// PSCI `CPU_OFF` for vCPU `index`.
+    pub(crate) fn power_off(&self, index: usize) {
+        *self.cpus[index].power() = Power::Off;
+    }
+
+    fn cpu_index(&self, target: u64) -> Option<usize> {
+        let affinity = affinity_of(target);
+        (0..self.cpus.len()).find(|&i| mpidr_affinity(i) == affinity)
+    }
+
+    /// PSCI `CPU_ON`.
+    pub(crate) fn cpu_on(&self, target: u64, entry: u64, context: u64) -> u64 {
+        let Some(index) = self.cpu_index(target) else { return psci::INVALID_PARAMETERS };
+        if !self.memory.contains(entry, 4) {
+            return psci::INVALID_ADDRESS;
+        }
+        let slot = &self.cpus[index];
+        let mut power = slot.power();
+        match *power {
+            Power::On => psci::ALREADY_ON,
+            Power::Starting { .. } => psci::ON_PENDING,
+            Power::Off => {
+                *power = Power::Starting { entry, context };
+                slot.power_changed.notify_all();
+                psci::SUCCESS
+            }
+        }
+    }
+
+    /// PSCI `AFFINITY_INFO` at level 0.
+    pub(crate) fn affinity_info(&self, target: u64) -> u64 {
+        let Some(index) = self.cpu_index(target) else { return psci::INVALID_PARAMETERS };
+        match *self.cpus[index].power() {
+            Power::On => psci::affinity::ON,
+            Power::Starting { .. } => psci::affinity::ON_PENDING,
+            Power::Off => psci::affinity::OFF,
+        }
+    }
+}
+
+/// Controls a running VM from another thread.
+#[derive(Clone)]
+pub struct VmHandle {
+    machine: Arc<Machine>,
+}
+
+impl VmHandle {
+    /// Stop the VM now, as if its power were cut. [`Vm::run`] returns
+    /// [`ExitReason::Stopped`].
+    pub fn stop(&self) {
+        self.machine.request_exit(ExitReason::Stopped);
+    }
+
+    /// Type `bytes` on the serial console.
+    pub fn console_input(&self, bytes: &[u8]) {
+        self.machine.uart.lock().expect("UART lock poisoned").queue_input(bytes);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn machine(&self) -> &Arc<Machine> {
+        &self.machine
+    }
+}
+
+/// A VM, built and ready to run.
+pub struct Vm<H: Hypervisor> {
+    hv: H,
+    machine: Arc<Machine>,
+}
+
+impl<H: Hypervisor> Vm<H> {
+    /// Build the VM `spec` describes on hypervisor `hv`.
+    pub fn new(hv: H, spec: VmSpec) -> Result<Vm<H>> {
+        spec.validate(hv.max_vcpus())?;
+        let memory = Arc::new(GuestMemory::new(layout::RAM_BASE, spec.memory_mib << 20)?);
+        let boot = linux::load(&memory, &spec.kernel.image, spec.kernel.initrd.as_deref())?;
+
+        let gic = Gic::new(spec.cpus, spi::COUNT);
+        let irq = |spi: u32| IrqLine::new(gic.clone(), spi_intid(spi));
+        let uart = Arc::new(Mutex::new(Pl011::new(spec.console.output, irq(spi::UART))));
+
+        let mut bus = MmioBus::new();
+        bus.insert(layout::GIC_DIST_BASE, layout::GIC_DIST_SIZE, Arc::new(Mutex::new(GicDistributor(gic.clone()))))?;
+        let redist_size = spec.cpus as u64 * layout::GIC_REDIST_SIZE;
+        bus.insert(layout::GIC_REDIST_BASE, redist_size, Arc::new(Mutex::new(GicRedistributors(gic.clone()))))?;
+        bus.insert(layout::UART_BASE, layout::PRIMECELL_SIZE, uart.clone())?;
+        bus.insert(layout::RTC_BASE, layout::PRIMECELL_SIZE, Arc::new(Mutex::new(Pl031::new())))?;
+
+        let mut rng_seed = [0; 32];
+        entropy::fill(&mut rng_seed)?;
+        let dtb = fdt::build(&fdt::MachineDescription {
+            cpus: spec.cpus,
+            memory: (memory.base(), memory.size()),
+            cmdline: &spec.kernel.cmdline,
+            initrd: boot.initrd,
+            rng_seed,
+        })?;
+        memory.write(boot.dtb, &dtb)?;
+
+        let cpus = (0..spec.cpus)
+            .map(|i| {
+                CpuSlot::new(if i == 0 { Power::Starting { entry: boot.entry, context: boot.dtb } } else { Power::Off })
+            })
+            .collect();
+        hv.map_ram(&memory)?;
+        let machine =
+            Machine { memory, bus, gic, uart, cpus, boot, stopping: AtomicBool::new(false), outcome: Mutex::new(None) };
+        Ok(Vm { hv, machine: Arc::new(machine) })
+    }
+
+    /// A handle for controlling the VM while it runs.
+    pub fn handle(&self) -> VmHandle {
+        VmHandle { machine: self.machine.clone() }
+    }
+
+    /// Run the VM until it powers off, resets or is stopped.
+    pub fn run(self) -> Result<ExitReason> {
+        let (hv, machine) = (&self.hv, &self.machine);
+        let boot = &machine.boot;
+        log::info!(
+            "booting {} vCPU(s), {} MiB: kernel at {:#x}, device tree at {:#x}",
+            machine.cpus.len(),
+            machine.memory.size() >> 20,
+            boot.entry,
+            boot.dtb
+        );
+        std::thread::scope(|scope| {
+            for index in 0..machine.cpus.len() {
+                let spawned = std::thread::Builder::new()
+                    .name(format!("vcpu{index}"))
+                    .spawn_scoped(scope, move || vcpu::run_thread(hv, machine, index));
+                if let Err(e) = spawned {
+                    machine.fail(crate::Error::Os { context: "starting a vCPU thread", source: e });
+                }
+            }
+        });
+        match self.machine.outcome.lock().expect("outcome lock poisoned").take() {
+            Some(Outcome::Exit(reason)) => Ok(reason),
+            Some(Outcome::Error(e)) => Err(e),
+            None => Ok(ExitReason::Stopped),
+        }
+    }
+}
+
+impl<H: Hypervisor> Drop for Vm<H> {
+    fn drop(&mut self) {
+        if let Err(e) = self.hv.unmap_ram(&self.machine.memory) {
+            log::warn!("unmapping guest RAM: {e}");
+        }
+    }
+}
+
+/// Build and run a VM on this Mac's Hypervisor.framework, until it powers off or resets.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn run(spec: VmSpec) -> Result<ExitReason> {
+    Vm::new(crate::hypervisor::hvf::Hvf::new()?, spec)?.run()
+}
+
+#[cfg(test)]
+mod tests;

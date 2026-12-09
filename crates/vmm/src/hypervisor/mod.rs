@@ -1,0 +1,100 @@
+//! The hypervisor backend abstraction.
+//!
+//! A backend provides what the hardware does: a VM's memory mapping, vCPUs that run guest
+//! code until it exits, their registers, and the guest's counter. Everything else in the
+//! crate is written against these traits, so the run loop can be tested against
+//! [`mock`] on any machine, and only [`hvf`] talks to Apple's Hypervisor.framework.
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod hvf;
+#[cfg(test)]
+pub mod mock;
+
+use std::sync::Arc;
+
+use crate::Result;
+use crate::arch::aarch64::sysreg::SysReg;
+use crate::memory::GuestMemory;
+
+/// A general-purpose or special register of a vCPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reg {
+    /// `x0`–`x30`.
+    X(u8),
+    /// The program counter.
+    Pc,
+    /// `PSTATE`, as the saved program status register value.
+    Cpsr,
+}
+
+/// What a vCPU exited for, as the backend reports it, before the VMM decodes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VcpuExit {
+    /// Another thread asked the vCPU to stop running ([`Kick::kick`]).
+    Canceled,
+    /// The guest's virtual timer fired. The backend has masked it.
+    VtimerActivated,
+    /// The guest took an exception the hypervisor traps.
+    Exception(ExceptionExit),
+    /// The backend couldn't say why. Carries its reason code.
+    Unknown(u32),
+}
+
+/// The syndrome and addresses of a trapped exception.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExceptionExit {
+    /// The exception syndrome (ESR), decoded by `arch::aarch64::esr`.
+    pub syndrome: u64,
+    /// The faulting virtual address, for aborts.
+    pub virtual_address: u64,
+    /// The faulting guest physical address, for aborts.
+    pub physical_address: u64,
+}
+
+/// Makes a running vCPU exit, from any thread.
+pub trait Kick: Send + Sync {
+    /// Make the vCPU exit with [`VcpuExit::Canceled`] as soon as possible. If it isn't in
+    /// the guest right now, its next run exits straight away.
+    fn kick(&self);
+}
+
+/// A virtual CPU. Backends may require it to stay on the thread that created it, so it
+/// isn't `Send`.
+pub trait Vcpu {
+    /// Run guest code until the guest exits.
+    fn run(&mut self) -> Result<VcpuExit>;
+    /// Read a register.
+    fn reg(&self, reg: Reg) -> Result<u64>;
+    /// Write a register.
+    fn set_reg(&mut self, reg: Reg, value: u64) -> Result<()>;
+    /// Read a system register.
+    fn sys_reg(&self, reg: SysReg) -> Result<u64>;
+    /// Write a system register.
+    fn set_sys_reg(&mut self, reg: SysReg, value: u64) -> Result<()>;
+    /// Assert or deassert the vCPU's IRQ line for its next run.
+    fn set_irq_pending(&mut self, pending: bool) -> Result<()>;
+    /// Mask or unmask the virtual timer's exits.
+    fn set_vtimer_masked(&mut self, masked: bool) -> Result<()>;
+    /// A handle other threads can use to make this vCPU exit.
+    fn kicker(&self) -> Arc<dyn Kick>;
+}
+
+/// A hypervisor with one VM.
+pub trait Hypervisor: Sync {
+    /// The backend's vCPU type.
+    type Vcpu: Vcpu;
+
+    /// Map guest RAM into the VM, readable, writable and executable.
+    fn map_ram(&self, mem: &GuestMemory) -> Result<()>;
+    /// Remove guest RAM from the VM.
+    fn unmap_ram(&self, mem: &GuestMemory) -> Result<()>;
+    /// Create vCPU number `index` on the calling thread, which must be the thread that runs
+    /// it.
+    fn create_vcpu(&self, index: usize) -> Result<Self::Vcpu>;
+    /// The guest's virtual counter now.
+    fn counter(&self) -> u64;
+    /// The counter's frequency in Hz.
+    fn counter_frequency(&self) -> u64;
+    /// The most vCPUs this hypervisor can give a VM.
+    fn max_vcpus(&self) -> usize;
+}

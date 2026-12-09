@@ -1,0 +1,108 @@
+//! [`VmSpec`]: what VM to build.
+
+use std::io::Write;
+
+use crate::layout::{MAX_VCPUS, RAM_BASE};
+use crate::{Error, Result};
+
+/// The smallest amount of RAM a VM can have.
+pub const MIN_MEMORY_MIB: u64 = 64;
+/// The most RAM a VM can have: guest physical addresses must fit in the 36 bits every
+/// Apple Silicon Mac supports, and RAM starts at 1 GiB.
+pub const MAX_MEMORY_MIB: u64 = ((1 << 36) - RAM_BASE) >> 20;
+
+/// Everything needed to build a VM.
+pub struct VmSpec {
+    /// Number of vCPUs.
+    pub cpus: usize,
+    /// RAM in MiB.
+    pub memory_mib: u64,
+    /// The kernel to boot.
+    pub kernel: KernelSpec,
+    /// Where the serial console's output goes.
+    pub console: ConsoleSpec,
+}
+
+/// A Linux kernel to boot directly.
+pub struct KernelSpec {
+    /// A raw ARM64 `Image` (not gzip-compressed, not an EFI zboot image).
+    pub image: Vec<u8>,
+    /// An initial ramdisk, if any.
+    pub initrd: Option<Vec<u8>>,
+    /// The kernel command line, such as `console=ttyAMA0 root=/dev/vda rw`.
+    pub cmdline: String,
+}
+
+/// The serial console's output.
+pub struct ConsoleSpec {
+    pub(crate) output: Box<dyn Write + Send>,
+}
+
+impl ConsoleSpec {
+    /// Send the console to `output`, such as a log file or standard output.
+    pub fn new(output: impl Write + Send + 'static) -> ConsoleSpec {
+        ConsoleSpec { output: Box::new(output) }
+    }
+
+    /// Throw the console's output away.
+    pub fn discard() -> ConsoleSpec {
+        ConsoleSpec::new(std::io::sink())
+    }
+}
+
+impl std::fmt::Debug for ConsoleSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConsoleSpec")
+    }
+}
+
+impl VmSpec {
+    /// Check the spec against the hypervisor's limits before building anything.
+    pub(crate) fn validate(&self, max_vcpus: usize) -> Result<()> {
+        let max_vcpus = max_vcpus.min(MAX_VCPUS);
+        if self.cpus == 0 || self.cpus > max_vcpus {
+            return Err(Error::Config(format!("{} vCPUs requested; this Mac allows 1 to {max_vcpus}", self.cpus)));
+        }
+        if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib) {
+            return Err(Error::Config(format!(
+                "{} MiB of memory requested; it must be {MIN_MEMORY_MIB} to {MAX_MEMORY_MIB} MiB",
+                self.memory_mib
+            )));
+        }
+        if self.kernel.cmdline.len() >= 4096 {
+            return Err(Error::Config("the kernel command line is longer than 4095 bytes".into()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::arch::aarch64::linux::tests::fake_image;
+
+    pub(crate) fn spec(cpus: usize) -> VmSpec {
+        VmSpec {
+            cpus,
+            memory_mib: 128,
+            kernel: KernelSpec { image: fake_image(0, 1 << 20, 4096), initrd: None, cmdline: "console=ttyAMA0".into() },
+            console: ConsoleSpec::discard(),
+        }
+    }
+
+    #[test]
+    fn validates_limits() {
+        assert!(spec(1).validate(8).is_ok());
+        assert!(spec(0).validate(8).is_err());
+        assert!(spec(9).validate(8).is_err());
+        let mut s = spec(1);
+        s.memory_mib = 16;
+        assert!(s.validate(8).is_err());
+        s.memory_mib = MAX_MEMORY_MIB + 1;
+        assert!(s.validate(8).is_err());
+        s.memory_mib = 1024;
+        s.kernel.cmdline = "x".repeat(5000);
+        assert!(s.validate(8).is_err());
+        assert_eq!(MAX_MEMORY_MIB, 64 * 1024 - 1024);
+    }
+}

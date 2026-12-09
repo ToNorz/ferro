@@ -68,9 +68,11 @@ src/
   error.rs            the crate's error type
   spec.rs             VmSpec: what to build
   vm.rs               builds the machine, runs vCPU threads, owns the lifecycle
+  vm/tests.rs         whole-VM tests on the scripted backend
   vcpu.rs             the per-vCPU run loop and exit handling
   memory.rs           guest RAM
   layout.rs           the guest physical memory map
+  entropy.rs          random bytes from the host (device tree seeds, virtio-rng)
   hypervisor/         the backend abstraction
     mod.rs              Hypervisor and Vcpu traits
     hvf/                Hypervisor.framework: raw bindings and the backend

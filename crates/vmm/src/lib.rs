@@ -5,11 +5,40 @@
 //! a timer, a serial port, a clock, virtio devices, the PSCI firmware interface, a Linux
 //! kernel loader and the device tree that describes it all to the guest.
 //!
+//! # Using it
+//!
+//! Describe the machine with a [`VmSpec`], then call [`run`] (on an Apple Silicon Mac),
+//! or build a [`Vm`] on a [`hypervisor::Hypervisor`] yourself to get a [`VmHandle`] for
+//! controlling it while it runs.
+//!
+//! # Layout
+//!
+//! | Module | What it does |
+//! |---|---|
+//! | [`hypervisor`] | The backend traits, and the Hypervisor.framework backend |
+//! | [`arch`] | ARM64 specifics: exception syndromes, system registers, PSCI, timer, boot, device tree |
+//! | [`devices`] | Device models: the bus, GICv3, PL011 UART, PL031 RTC |
+//! | [`layout`] | The guest physical memory map |
+//! | `vm`, `vcpu` | Building the machine and running each vCPU |
+//!
 //! See `docs/ARCHITECTURE.md` for how it fits together and `docs/MILESTONES.md` for what's
 //! done and what's next.
 
 #![warn(missing_docs)]
 
+pub mod arch;
+pub mod devices;
+mod entropy;
 mod error;
+pub mod hypervisor;
+pub mod layout;
+pub mod memory;
+mod spec;
+mod vcpu;
+mod vm;
 
 pub use error::{Error, Result};
+pub use spec::{ConsoleSpec, KernelSpec, MAX_MEMORY_MIB, MIN_MEMORY_MIB, VmSpec};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use vm::run;
+pub use vm::{ExitReason, Vm, VmHandle};

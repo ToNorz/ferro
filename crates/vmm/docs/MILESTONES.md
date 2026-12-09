@@ -6,8 +6,8 @@ its own commit.
 | | Milestone | Status |
 |---|---|---|
 | M0 | Workspace, crate scaffold and design docs | ✅ Done |
-| M1 | Boot a Linux kernel to a serial console | ⏳ Next |
-| M2 | virtio block and entropy devices, power button | Planned |
+| M1 | Boot a Linux kernel to a serial console | ✅ Done |
+| M2 | virtio block and entropy devices, power button | ⏳ Next |
 | M3 | A Ferro engine: run VMs from the app | Planned |
 | M4 | Networking (virtio-net over user-mode NAT) | Planned |
 | M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | Planned |
@@ -23,7 +23,7 @@ its own commit.
 - Design docs: this file, [ARCHITECTURE.md](ARCHITECTURE.md) and the crate README.
 - CI checks, lints and tests the whole workspace.
 
-## M1: boot to a serial console
+## M1: boot to a serial console ✅
 
 - Raw Hypervisor.framework bindings and a safe backend behind `Hypervisor`/`Vcpu` traits.
 - Guest RAM, the memory map, and Linux `Image` loading with an initrd and command line.
@@ -36,6 +36,10 @@ its own commit.
 - PSCI over `HVC`: secondary CPUs, power off and reset.
 - PL011 serial port and PL031 clock.
 - An end-to-end test of the run loop against a scripted backend.
+
+Everything above the Hypervisor.framework calls is covered by tests that run on any
+platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
+`aarch64-apple-darwin` in CI but needs an Apple Silicon Mac to exercise.
 
 ## M2: block, entropy, power button
 
