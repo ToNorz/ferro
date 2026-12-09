@@ -1,0 +1,117 @@
+# ferro-vmm
+
+Ferro's own virtual machine monitor (VMM). It runs ARM64 Linux guests on Apple's
+[Hypervisor.framework](https://developer.apple.com/documentation/hypervisor), the
+low-level API that gives a process virtual CPUs and guest memory and nothing else.
+Everything a guest needs beyond that (interrupt controller, serial port, clock, disks,
+power button, firmware tables) is in this crate.
+
+Virtualization.framework does all of that for you, but you can't change or extend it.
+With a VMM of its own, Ferro controls the whole virtual machine: which devices it has, how
+they behave, and what's coming next (see [milestones](docs/MILESTONES.md)).
+
+This is the same approach as [Firecracker](https://github.com/firecracker-microvm/firecracker),
+[crosvm](https://chromium.googlesource.com/crosvm/crosvm),
+[Cloud Hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor) and
+[libkrun](https://github.com/containers/libkrun): a small machine model of virtio devices
+and a few simple ARM peripherals, described to the guest with a device tree.
+
+## What it runs today
+
+- ARM64 Linux, booted directly from a kernel `Image` (with an optional initrd), on up to
+  64 virtual CPUs.
+- A serial console (PL011) and a real-time clock (PL031).
+- virtio block devices (the system disk, plus read-only extras) and a virtio entropy
+  source.
+- A power button the guest can act on, so Ferro can ask Linux to shut down cleanly.
+
+Not yet: networking, a display, shared folders, firmware (EFI) boot, Windows. See the
+[milestones](docs/MILESTONES.md) for the order these come in.
+
+## Using it
+
+```rust,no_run
+use ferro_vmm::{ConsoleSpec, DiskSpec, KernelSpec, VmSpec};
+
+# fn main() -> ferro_vmm::Result<()> {
+let spec = VmSpec {
+    cpus: 2,
+    memory_mib: 2048,
+    kernel: KernelSpec {
+        image: std::fs::read("Image").unwrap(),
+        initrd: None,
+        cmdline: "console=ttyAMA0 root=/dev/vda rw".into(),
+    },
+    disks: vec![DiskSpec { path: "disk.img".into(), read_only: false }],
+    console: ConsoleSpec::new(std::io::stdout()),
+    entropy: true,
+};
+# #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+let exit = ferro_vmm::run(spec)?;
+# Ok(())
+# }
+```
+
+`run` blocks until the guest powers off or resets, and returns which. For control while
+it runs (power button, force stop, console input), build a [`Vm`] yourself and take a
+[`VmHandle`] from it before calling [`Vm::run`].
+
+Hypervisor.framework allows one VM per process, which is how Ferro runs VMs anyway: each
+in its own `ferro --run` process. The process must be signed with the
+`com.apple.security.hypervisor` entitlement.
+
+## Layout
+
+```
+src/
+  lib.rs              crate entry point, public API re-exports
+  error.rs            the crate's error type
+  spec.rs             VmSpec: what to build
+  vm.rs               builds the machine, runs vCPU threads, owns the lifecycle
+  vcpu.rs             the per-vCPU run loop and exit handling
+  memory.rs           guest RAM
+  layout.rs           the guest physical memory map
+  hypervisor/         the backend abstraction
+    mod.rs              Hypervisor and Vcpu traits
+    hvf/                Hypervisor.framework: raw bindings and the backend
+    mock.rs             a scripted backend for tests
+  arch/aarch64/       everything specific to ARM64
+    sysreg.rs           system register encodings
+    esr.rs              decoding why the guest exited (exception syndromes)
+    psci.rs             the PSCI firmware interface (CPU on/off, power off, reset)
+    timer.rs            generic timer helpers
+    linux.rs            loading a Linux Image and choosing where everything goes
+    fdt.rs              the device tree describing the machine to the guest
+  devices/            device models
+    bus.rs              routes guest MMIO accesses to devices
+    irq.rs              interrupt lines
+    gic/                GICv3 interrupt controller (distributor, redistributors, CPU interface)
+    pl011.rs            serial port
+    pl031.rs            real-time clock
+    pl061.rs            GPIO controller, wired to the power button
+    virtio/             virtio over MMIO: split virtqueues, block, entropy
+docs/
+  ARCHITECTURE.md     how the pieces fit together
+  MILESTONES.md       what's done and what's next
+```
+
+[`Vm`]: src/vm.rs
+[`VmHandle`]: src/vm.rs
+[`Vm::run`]: src/vm.rs
+
+## Testing
+
+Everything except the Hypervisor.framework backend is plain Rust and builds on any Unix,
+so the device models, decoders, loader and device tree are unit tested on Linux CI too,
+and the vCPU loop is tested end to end against a scripted backend:
+
+```sh
+cargo test -p ferro-vmm
+```
+
+The Hypervisor.framework backend itself needs an Apple Silicon Mac. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#testing) for how to boot a test kernel.
+
+## License
+
+MIT or Apache-2.0, like the rest of Ferro.

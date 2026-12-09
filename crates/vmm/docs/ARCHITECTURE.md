@@ -1,0 +1,170 @@
+# Architecture
+
+How `ferro-vmm` turns Hypervisor.framework's vCPUs and memory mapping into a machine that
+boots Linux.
+
+## The layers
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│ Ferro: src/vmm_engine.rs                                      │  VmConfig → VmSpec, signals,
+│                                                               │  reboot loop, console
+├───────────────────────────────────────────────────────────────┤
+│ vm.rs        builds the machine, starts one thread per vCPU,  │
+│              collects the exit reason                         │
+│ vcpu.rs      run loop: run the guest, decode the exit, act    │
+├──────────────────────────┬────────────────────────────────────┤
+│ devices/                 │ arch/aarch64/                      │
+│  bus, irq                │  esr     why the guest exited      │
+│  gic   (GICv3)           │  sysreg  system register IDs       │
+│  pl011 pl031 pl061       │  psci    CPU on/off, power         │
+│  virtio (mmio, blk, rng) │  timer   virtual timer helpers     │
+│                          │  linux   Image loading             │
+│                          │  fdt     the device tree           │
+├──────────────────────────┴────────────────────────────────────┤
+│ hypervisor/  Hypervisor + Vcpu traits                         │
+│   hvf/       Hypervisor.framework (macOS, Apple Silicon)      │
+│   mock.rs    scripted vCPUs (tests)                           │
+├───────────────────────────────────────────────────────────────┤
+│ memory.rs    guest RAM          layout.rs   the memory map    │
+└───────────────────────────────────────────────────────────────┘
+```
+
+Only `hypervisor/hvf` talks to Apple's frameworks. Everything above the trait is ordinary
+Rust, which is what makes the rest testable on Linux.
+
+## The machine
+
+The guest sees a small ARM64 machine, laid out like QEMU's `virt` board so guest kernels
+need nothing special:
+
+| Guest physical address | Size | What | Interrupt (SPI) |
+|---|---|---|---|
+| `0x0800_0000` | 64 KiB | GICv3 distributor | |
+| `0x080A_0000` | 128 KiB per vCPU | GICv3 redistributors | |
+| `0x0900_0000` | 4 KiB | PL011 serial port (`ttyAMA0`) | 1 |
+| `0x0901_0000` | 4 KiB | PL031 real-time clock | 2 |
+| `0x0903_0000` | 4 KiB | PL061 GPIO (power button on line 3) | 7 |
+| `0x0A00_0000` | 32 × 512 B | virtio-mmio slots | 16 + slot |
+| `0x4000_0000` | guest RAM | RAM | |
+
+The constants are in `layout.rs`, and `arch/aarch64/fdt.rs` describes exactly this to the
+guest. Changing one without the other is caught by the device tree tests.
+
+Inside RAM, `arch/aarch64/linux.rs` places the kernel at the start of RAM plus the
+`text_offset` from its header, the device tree in the last 2 MiB, and the initrd just
+below the device tree.
+
+## Threads
+
+```
+main thread ─── Vm::run ─┬─ vCPU 0 thread: create vCPU, boot, run loop
+                         ├─ vCPU 1 thread: create vCPU, wait for PSCI CPU_ON, run loop
+                         └─ …
+```
+
+- Hypervisor.framework requires a vCPU to be created, run and destroyed on the same
+  thread, so each vCPU owns a thread for its whole life. The `Vcpu` trait objects are
+  deliberately not `Send`.
+- Device models live behind `Mutex`es and run on whichever vCPU thread touched them.
+  Device work is short (a register access, a disk request), so this keeps the design
+  simple with no separate event loop. Long-running backends (networking, display) will
+  get threads of their own.
+- Another thread (Ferro's signal handler, say) controls a running VM through a
+  `VmHandle`: press the power button, force it off, feed console input.
+
+## The run loop
+
+Each vCPU repeats:
+
+1. Tell the vCPU whether its IRQ line is asserted (the GIC knows).
+2. `hv_vcpu_run` until the guest exits.
+3. Act on the exit:
+
+| Exit | Meaning | What happens |
+|---|---|---|
+| Data abort, lower EL | The guest touched an address with no RAM behind it: a device register | Decode size, register and direction from the syndrome, route it through the MMIO bus, write back the result, step over the instruction |
+| System register trap | An `ICC_*` GIC CPU interface register, or one Hypervisor.framework doesn't handle | The GIC's CPU interface handles `ICC_*`; anything else reads as zero and ignores writes |
+| `HVC` / `SMC` | A PSCI call | CPU on/off, affinity info, power off, reset |
+| `WFI` | The guest has nothing to do | Sleep until the guest's timer deadline or until something kicks the vCPU |
+| Virtual timer | The guest's timer fired | Raise the timer interrupt (PPI 27) in the GIC |
+| Canceled | Another thread kicked the vCPU (`hv_vcpus_exit`) | Loop: the new interrupt state or stop request is picked up |
+
+Anything else is a guest error: the VM stops and the error says what the guest did,
+where.
+
+## Interrupts
+
+There is no GIC on Apple Silicon for guests to use. Hypervisor.framework offers one in the
+kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a GICv3:
+
+- The **distributor** and **redistributors** are MMIO devices like any other.
+- The **CPU interface** is system registers (`ICC_IAR1_EL1`, `ICC_EOIR1_EL1`,
+  `ICC_PMR_EL1`, …). Hypervisor.framework traps them, and the run loop hands them to the
+  GIC.
+- After every change the GIC works out, for each vCPU, whether an enabled, pending
+  interrupt beats the vCPU's priority mask and running priority. If a vCPU's line goes up,
+  the GIC kicks it: `hv_vcpus_exit` if it's running, its doorbell if it's in `WFI`.
+- Devices raise interrupts through `IrqLine`s, which are just a GIC handle and an
+  interrupt number. All device interrupts are level-triggered.
+
+## Time
+
+- The guest's virtual counter is the host's counter (`mach_absolute_time`) minus an
+  offset taken at boot, so the guest's clock starts near zero.
+- The guest programs its virtual timer directly. When it fires, Hypervisor.framework
+  masks it and exits; the VMM raises PPI 27. After each exit while it's masked, the VMM
+  checks whether the guest has dealt with it (`CNTV_CTL_EL0`), lowers the interrupt and
+  unmasks the timer, the same scheme QEMU uses.
+- On `WFI`, the vCPU thread sleeps until the timer's deadline, converted from counter
+  ticks to host time, or until it's kicked.
+- Wall-clock time comes from the PL031, which reads the host's clock.
+
+## virtio
+
+`devices/virtio` implements virtio 1.x over MMIO (transport version 2):
+
+- `queue.rs`: split virtqueues, with validation of every index and length the guest
+  supplies, loop detection, and indirect descriptor tables. `ChainReader` and
+  `ChainWriter` read and write across a chain's buffers as if they were one.
+- `mmio.rs`: the transport registers, feature negotiation and the interrupt status
+  register.
+- `block.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
+  features, queue sizes, config space and what to do when a queue is notified.
+
+Requests are processed synchronously on the vCPU thread that notified the queue.
+
+## Lifecycle
+
+- `Vm::new` maps RAM, loads the kernel and initrd, builds devices, writes the device tree.
+- `Vm::run` starts the vCPU threads and returns an `ExitReason` when the guest powers off
+  (`PowerOff`), resets (`Reset`) or is stopped from outside (`Stopped`).
+- Stopping sets a flag every vCPU checks, kicks every vCPU and rings every doorbell.
+- Dropping the `Vm` unmaps RAM and destroys the Hypervisor.framework VM, so a reset can
+  build a fresh one in the same process.
+
+## Errors and safety
+
+- Fallible APIs return `ferro_vmm::Error`, which says what failed and where (the
+  Hypervisor.framework call and its error, the guest address, the file).
+- The guest is untrusted. Every guest-supplied address, length and index goes through
+  bounds-checked accessors in `memory.rs` and `queue.rs`; a bad one fails that request,
+  not the VMM.
+- `unsafe` is confined to the Hypervisor.framework bindings and the RAM mapping, each
+  block with a `SAFETY` comment.
+
+## Testing
+
+```sh
+cargo test -p ferro-vmm
+```
+
+runs on Linux and macOS and covers the decoders, the GIC, every device model, the
+virtqueue, the kernel loader, the device tree, and the vCPU loop end to end against
+`hypervisor::mock`, a backend whose vCPUs replay scripted exits.
+
+To try the real backend on an Apple Silicon Mac, create a Linux VM in Ferro with a kernel
+set under its boot settings, pick the **Ferro** engine, and start it. Its serial console
+goes to `console.log` in the VM's bundle (or to the terminal with
+`ferro --run <name> --headless`). Any ARM64 distro kernel works: for example Ubuntu's
+`vmlinuz` and `initrd` from its cloud images, with `console=ttyAMA0 root=/dev/vda1`.

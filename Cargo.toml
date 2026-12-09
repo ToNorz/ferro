@@ -11,6 +11,15 @@ categories = ["virtualization", "gui"]
 # An app, not a library: releases ship as Ferro.app on GitHub, not on crates.io.
 publish = false
 
+[workspace]
+members = ["crates/vmm"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tonorz/ferro"
+
 [dependencies]
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"

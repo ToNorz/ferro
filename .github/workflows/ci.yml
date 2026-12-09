@@ -25,8 +25,23 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Lint
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test
+        run: cargo test --workspace
       - name: Build Ferro.app
         run: scripts/bundle.sh
+
+  vmm-portable:
+    # Everything in ferro-vmm except its Hypervisor.framework backend is portable Rust:
+    # test it on Linux too, so nothing macOS-only creeps into the device models.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Lint
+        run: cargo clippy -p ferro-vmm --all-targets -- -D warnings
+      - name: Test
+        run: cargo test -p ferro-vmm

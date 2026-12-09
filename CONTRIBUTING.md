@@ -51,9 +51,13 @@ CI runs these on every pull request; run them before you push:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+Ferro is a Cargo workspace: the app at the root, and its own virtual machine monitor in
+[`crates/vmm`](crates/vmm) (see its README and `docs/`). The VMM's device models build and
+test on Linux as well, so `cargo test -p ferro-vmm` works on any machine.
 
 Most of Ferro talks to Virtualization.framework and AppKit and can't be unit tested.
 For changes there, describe in the pull request how you tested them (which guest, what
