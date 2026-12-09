@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
+use ferro_vmm::net::{NetSpec, Slirp};
 use ferro_vmm::{ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
 
 use crate::bundle::Bundle;
@@ -54,6 +55,27 @@ fn disks(bundle: &Bundle, iso: Option<&PathBuf>) -> Result<Vec<DiskSpec>> {
     }
     Ok(disks)
 }
+
+/// libslirp, which gives the guest user-mode NAT. Ferro ships it with its QEMU.
+const SLIRP_LIBRARY: &str = "libslirp.0.dylib";
+
+/// The network card for `cfg`: user-mode NAT through libslirp, with the VM's MAC address.
+fn network(cfg: &VmConfig) -> Result<Option<(NetSpec, String)>> {
+    if cfg.network != NetworkMode::Nat {
+        return Ok(None);
+    }
+    let Some(library) = crate::qemu::bundled_lib(SLIRP_LIBRARY) else {
+        bail!(
+            "{SLIRP_LIBRARY} is missing, so the guest can't have a network; run scripts/build-qemu.sh, or set the VM's network to None"
+        );
+    };
+    let mac = cfg.mac_address.as_deref().and_then(ferro_vmm::net::parse_mac).unwrap_or(DEFAULT_MAC);
+    let backend = Box::new(Slirp { library: library.clone(), port_forwards: Vec::new() });
+    Ok(Some((NetSpec { mac, backend }, library.display().to_string())))
+}
+
+/// The MAC address for a VM whose config has none (or a malformed one): QEMU's default.
+const DEFAULT_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
 /// What the signal thread shares with the run loop.
 #[derive(Default)]
@@ -176,6 +198,7 @@ impl Boot {
             disks: self.disks.clone(),
             console,
             entropy: true,
+            net: None,
         }
     }
 }
@@ -191,8 +214,8 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         let _ = fs::remove_file(bundle.saved_state_path());
     }
     let boot = Boot::load(&bundle, iso.as_ref())?;
-    if cfg.network == NetworkMode::Nat {
-        status("the Ferro engine has no networking yet; the guest boots without a network");
+    if let Some((net, library)) = network(cfg)? {
+        status(&format!("network: NAT through {library}, MAC {}", ferro_vmm::net::format_mac(&net.mac)));
     }
     if !cfg.shared_folders.is_empty() {
         status("the Ferro engine can't share folders yet; they're skipped");
@@ -210,7 +233,10 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
             "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, `{}`",
             cfg.name, cfg.cpus, cfg.memory_mib, boot.cmdline
         ));
-        match boot_once(boot.spec(cfg, console(&bundle, headless)?), &control)? {
+        let mut spec = boot.spec(cfg, console(&bundle, headless)?);
+        // A fresh NAT for every boot, as a reboot of a real machine would get a new link.
+        spec.net = network(cfg)?.map(|(net, _)| net);
+        match boot_once(spec, &control)? {
             ExitReason::Reset if !control.stopping.load(Ordering::SeqCst) => {
                 status("the guest restarted");
                 control.shutdown_requested.store(false, Ordering::SeqCst);

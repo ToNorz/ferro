@@ -12,7 +12,8 @@ they behave, and what's coming next (see [milestones](docs/MILESTONES.md)).
 
 It's written from scratch for Ferro: it doesn't embed or wrap another VMM (no QEMU,
 libkrun, OpenVMM or crosvm code). Its only dependencies are `libc`, `log`, `thiserror` and
-`vm-fdt`, a small library that writes device tree blobs. The design is the usual one for
+`vm-fdt`, a small library that writes device tree blobs. For networking it loads libslirp
+(the user-mode TCP/IP stack QEMU uses) at run time, if the caller asks for it. The design is the usual one for
 lightweight VMMs: a small machine model of virtio devices and a few simple ARM
 peripherals, described to the guest with a device tree.
 
@@ -24,8 +25,10 @@ peripherals, described to the guest with a device tree.
 - virtio block devices (the system disk, plus read-only extras) and a virtio entropy
   source.
 - A power button the guest can act on, so Ferro can ask Linux to shut down cleanly.
+- A virtio network card on user-mode NAT (libslirp, loaded at run time), with DHCP, DNS,
+  IPv6 and port forwarding.
 
-Not yet: networking, a display, shared folders, firmware (EFI) boot, Windows. See the
+Not yet: a display, shared folders, firmware (EFI) boot, Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
 ## Using it
@@ -45,6 +48,7 @@ let spec = VmSpec {
     disks: vec![DiskSpec { path: "disk.img".into(), read_only: false }],
     console: ConsoleSpec::new(std::io::stdout()),
     entropy: true,
+    net: None,
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -91,7 +95,8 @@ src/
     pl011.rs            serial port
     pl031.rs            real-time clock
     pl061.rs            GPIO controller, wired to the power button
-    virtio/             virtio over MMIO: split virtqueues, block, entropy
+    virtio/             virtio over MMIO: split virtqueues, block, network, entropy
+  net/                network backends: user-mode NAT through libslirp
 docs/
   ARCHITECTURE.md     how the pieces fit together
   MILESTONES.md       what's done and what's next

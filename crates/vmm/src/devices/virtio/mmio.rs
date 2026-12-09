@@ -156,6 +156,12 @@ impl MmioTransport {
         self.status = value | (self.status & status::DEVICE_NEEDS_RESET);
     }
 
+    /// Process queue `index` as if the driver had notified it. Devices with work that
+    /// doesn't come from the driver, such as received network frames, use this.
+    pub fn process_queue(&mut self, index: u32) {
+        self.notify(index);
+    }
+
     fn notify(&mut self, index: u32) {
         if self.status & status::DRIVER_OK == 0 || self.status & status::DEVICE_NEEDS_RESET != 0 {
             return;

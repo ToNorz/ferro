@@ -264,7 +264,10 @@ It's early, and it's a separate engine, so the Apple and QEMU engines work as be
 - The VM gets a serial console (in `console.log`, or the terminal with
   `ferro --run <name> --headless`), its disk as `/dev/vda`, installer ISOs read-only after
   it, an entropy source and a power button, which **Shut Down** presses.
-- No network, display, shared folders or suspend yet. See the
+- With networking on, the guest gets a virtio network card on a private NAT, like the QEMU
+  engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
+  that comes with Ferro's QEMU.
+- No display, shared folders or suspend yet. See the
   [milestones](crates/vmm/docs/MILESTONES.md) for when they arrive.
 - `FERRO_VMM_LOG=debug` makes the VM's run log say more about what the VMM is doing.
 

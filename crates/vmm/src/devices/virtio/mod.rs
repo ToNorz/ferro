@@ -3,13 +3,15 @@
 //! A virtio device talks to its driver through virtqueues in guest memory (`queue`). The
 //! transport (`mmio`) is the register block the driver uses to find the device, agree on
 //! features, set up the queues and say when it has queued work. The devices themselves
-//! (`block`, `rng`) only see queues of descriptor chains and their own config space.
+//! (`block`, `net`, `rng`) only see queues of descriptor chains and their own config space.
 //!
 //! Requests are handled synchronously, on the vCPU thread whose write to `QueueNotify`
-//! announced them.
+//! announced them. The exception is network frames for the guest, which arrive on the
+//! network backend's thread and are handled there (see `net`).
 
 pub mod block;
 pub mod mmio;
+pub mod net;
 pub mod queue;
 pub mod rng;
 
@@ -21,6 +23,8 @@ use crate::memory::GuestMemory;
 
 /// Device type IDs, from the virtio specification.
 pub mod device_type {
+    /// virtio-net.
+    pub const NET: u32 = 1;
     /// virtio-blk.
     pub const BLOCK: u32 = 2;
     /// virtio-rng (entropy source).

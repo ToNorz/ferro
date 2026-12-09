@@ -18,6 +18,7 @@ use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
 use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
 use crate::devices::virtio::block::Block;
+use crate::devices::virtio::net::{self as vnet, Net, NetRx};
 use crate::devices::virtio::rng::Rng;
 use crate::devices::virtio::{MmioTransport, VirtioDevice};
 use crate::hypervisor::{Hypervisor, Kick};
@@ -300,7 +301,8 @@ impl<H: Hypervisor> Vm<H> {
         let gpio = Arc::new(Mutex::new(Pl061::new(irq(spi::GPIO))));
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 
-        // virtio devices take slots from 0 up: disks in order, then the entropy source.
+        // virtio devices take slots from 0 up: disks in order, then the entropy source, then
+        // the network card.
         let mut virtio: Vec<Box<dyn VirtioDevice>> = Vec::new();
         for (i, disk) in spec.disks.iter().enumerate() {
             virtio.push(Box::new(Block::open(&disk.path, disk.read_only, &format!("ferro-disk{i}"))?));
@@ -308,11 +310,30 @@ impl<H: Hypervisor> Vm<H> {
         if spec.entropy {
             virtio.push(Box::new(Rng));
         }
+        let mut net_rx = None;
+        if let Some(net) = spec.net {
+            let rx = Arc::new(NetRx::new());
+            let tx = net.backend.start(rx.clone())?;
+            net_rx = Some((virtio.len(), rx.clone()));
+            virtio.push(Box::new(Net::new(net.mac, rx, tx)));
+        }
         let virtio_slots = virtio.len();
         for (slot, device) in virtio.into_iter().enumerate() {
             let irq = irq(spi::VIRTIO_MMIO_BASE + slot as u32);
-            let transport = MmioTransport::new(device, memory.clone(), irq);
-            bus.insert(layout::virtio_mmio_base(slot), layout::VIRTIO_MMIO_SIZE, Arc::new(Mutex::new(transport)))?;
+            let transport = Arc::new(Mutex::new(MmioTransport::new(device, memory.clone(), irq)));
+            if let Some((net_slot, rx)) = &net_rx
+                && *net_slot == slot
+            {
+                // Received frames arrive on the backend's thread, which then processes the
+                // receive queue itself. Weak, so the backend doesn't keep the VM alive.
+                let weak = Arc::downgrade(&transport);
+                rx.set_notify(Box::new(move || {
+                    if let Some(transport) = weak.upgrade() {
+                        transport.lock().expect("virtio transport lock poisoned").process_queue(vnet::RX as u32);
+                    }
+                }));
+            }
+            bus.insert(layout::virtio_mmio_base(slot), layout::VIRTIO_MMIO_SIZE, transport)?;
         }
 
         let mut rng_seed = [0; 32];

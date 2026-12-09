@@ -14,8 +14,11 @@ out under **Changed**.
   in Rust on Hypervisor.framework (`crates/vmm`, the `ferro-vmm` crate): a userspace GICv3,
   the virtual timer, PSCI, a PL011 serial console, a PL031 clock, virtio block and entropy
   devices and a power button, described to the guest with a device tree. Pick **Ferro**
-  under *Boot ▸ Engine* for an ARM64 Linux VM and choose a kernel to boot. No network,
-  display, shared folders or suspend yet.
+  under *Boot ▸ Engine* for an ARM64 Linux VM and choose a kernel to boot. No display,
+  shared folders or suspend yet.
+- **Networking on the Ferro engine.** VMs with networking on get a virtio network card on a
+  private NAT, like the QEMU engine's (the guest is 10.0.2.15 and reaches the Mac at
+  10.0.2.2), through the libslirp that comes with Ferro's QEMU.
 - Linux VMs can choose a kernel and initrd to boot directly under *Boot*, on any engine.
 
 ### Changed
@@ -23,6 +26,8 @@ out under **Changed**.
 - Ferro.app is signed with the `com.apple.security.hypervisor` entitlement as well, which
   the Ferro engine needs.
 - Ferro is now a Cargo workspace: the app, and `crates/vmm`.
+- Ad hoc signed builds leave the app off the hardened runtime, as they already did for
+  QEMU, so it can load QEMU's libslirp. Developer ID builds are unchanged.
 
 ## [0.4.0] - 2026-12-08
 

@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
+use crate::net::NetSpec;
 use crate::{Error, Result};
 
 /// The smallest amount of RAM a VM can have.
@@ -26,6 +27,8 @@ pub struct VmSpec {
     pub console: ConsoleSpec,
     /// Whether to give the guest a virtio entropy source.
     pub entropy: bool,
+    /// The guest's network card, if it has one.
+    pub net: Option<NetSpec>,
 }
 
 /// A disk backed by a raw image file.
@@ -83,7 +86,7 @@ impl VmSpec {
                 self.memory_mib
             )));
         }
-        let devices = self.disks.len() + self.entropy as usize;
+        let devices = self.disks.len() + self.entropy as usize + self.net.is_some() as usize;
         if devices > VIRTIO_MMIO_SLOTS {
             return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
         }
@@ -107,6 +110,7 @@ pub(crate) mod tests {
             disks: Vec::new(),
             console: ConsoleSpec::discard(),
             entropy: false,
+            net: None,
         }
     }
 

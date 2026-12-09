@@ -76,6 +76,17 @@ fn bundled_dir() -> Option<PathBuf> {
     [above.join("Resources/qemu/bin"), above.join("qemu/bin")].into_iter().find(|d| d.is_dir())
 }
 
+/// A library that comes with Ferro's QEMU, such as `libslirp.0.dylib`: in the bundled
+/// QEMU's `lib` directory, or failing that Homebrew's or MacPorts'.
+pub fn bundled_lib(name: &str) -> Option<PathBuf> {
+    let bundled = bundled_dir().and_then(|bin| bin.parent().map(|q| q.join("lib")));
+    bundled
+        .into_iter()
+        .chain(["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"].map(PathBuf::from))
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 /// Directories to search for QEMU: an explicit `FERRO_QEMU_DIR`, then Ferro's own, then
 /// Homebrew's and MacPorts'. Apps opened from Finder get a minimal PATH, so those
 /// locations are listed explicitly.

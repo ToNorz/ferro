@@ -57,6 +57,10 @@ pub enum Error {
         source: io::Error,
     },
 
+    /// The network backend couldn't be started.
+    #[error("networking: {0}")]
+    Network(String),
+
     /// An operating system call failed.
     #[error("{context}: {source}")]
     Os {

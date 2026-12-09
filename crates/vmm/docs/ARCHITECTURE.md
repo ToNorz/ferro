@@ -18,7 +18,8 @@ boots Linux.
 │  bus, irq                │  esr     why the guest exited      │
 │  gic   (GICv3)           │  sysreg  system register IDs       │
 │  pl011 pl031 pl061       │  psci    CPU on/off, power         │
-│  virtio (mmio, blk, rng) │  timer   virtual timer helpers     │
+│  virtio (mmio, blk,      │  timer   virtual timer helpers     │
+│          net, rng)       │                                    │
 │                          │  linux   Image loading             │
 │                          │  fdt     the device tree           │
 ├──────────────────────────┴────────────────────────────────────┤
@@ -26,6 +27,7 @@ boots Linux.
 │   hvf/       Hypervisor.framework (macOS, Apple Silicon)      │
 │   mock.rs    scripted vCPUs (tests)                           │
 ├───────────────────────────────────────────────────────────────┤
+│ net/         network backends: libslirp user-mode NAT         │
 │ memory.rs    guest RAM          layout.rs   the memory map    │
 └───────────────────────────────────────────────────────────────┘
 ```
@@ -60,7 +62,8 @@ below the device tree.
 ```
 main thread ─── Vm::run ─┬─ vCPU 0 thread: create vCPU, boot, run loop
                          ├─ vCPU 1 thread: create vCPU, wait for PSCI CPU_ON, run loop
-                         └─ …
+                         ├─ …
+                         └─ (with a network) net-slirp thread: poll loop over libslirp
 ```
 
 - Hypervisor.framework requires a vCPU to be created, run and destroyed on the same
@@ -68,8 +71,10 @@ main thread ─── Vm::run ─┬─ vCPU 0 thread: create vCPU, boot, run lo
   deliberately not `Send`.
 - Device models live behind `Mutex`es and run on whichever vCPU thread touched them.
   Device work is short (a register access, a disk request), so this keeps the design
-  simple with no separate event loop. Long-running backends (networking, display) will
-  get threads of their own.
+  simple with no separate event loop. Backends that produce work on their own get a
+  thread: the network backend (`net/slirp.rs`) owns libslirp, which isn't thread-safe,
+  and runs a `poll` loop over its sockets, its timers and a wake-up pipe the vCPUs write
+  to when the guest sends a frame.
 - Another thread (Ferro's signal handler, say) controls a running VM through a
   `VmHandle`: press the power button, force it off, feed console input.
 
@@ -129,10 +134,25 @@ kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a G
   `ChainWriter` read and write across a chain's buffers as if they were one.
 - `mmio.rs`: the transport registers, feature negotiation and the interrupt status
   register.
-- `block.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
+- `block.rs`, `net.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
   features, queue sizes, config space and what to do when a queue is notified.
 
-Requests are processed synchronously on the vCPU thread that notified the queue.
+Requests are processed synchronously on the vCPU thread that notified the queue. The
+exception is frames for the guest's network card: the backend's thread queues them in
+`NetRx` and processes the receive queue itself, through the transport's lock, which
+interrupts the guest. Frames that arrive while the guest has no free receive buffers wait
+(up to 1024) until its next notify.
+
+## Networking
+
+`net/` connects the virtio-net card to a backend. The one Ferro uses is libslirp, the
+user-mode TCP/IP stack behind QEMU's `-netdev user`, loaded with `dlopen` from the path the
+caller gives (Ferro ships it with its QEMU). The guest gets QEMU's network: 10.0.2.15 by
+DHCP, the host and gateway at 10.0.2.2, DNS at 10.0.2.3, IPv6 on fec0::/64. Its
+connections become ordinary sockets in the VMM's process, so there are no privileges or
+entitlements involved, and port forwards (`net::PortForward`) let the Mac reach services
+in the guest. The card offers no offloads yet: the guest checksums and segments its own
+traffic.
 
 ## Lifecycle
 

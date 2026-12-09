@@ -48,8 +48,9 @@ PLIST
 # The default "-" signs ad hoc, which runs locally but can't be notarized.
 identity=${FERRO_SIGN_IDENTITY:--}
 # Sign from the inside out: QEMU's libraries, then QEMU, then the app around them. Ad hoc
-# builds leave QEMU off the hardened runtime, whose library validation needs a Team ID;
-# Developer ID builds need it for notarization, and qemu.entitlements allows QEMU's JIT.
+# builds leave QEMU and the app off the hardened runtime, whose library validation needs a
+# Team ID (the app's Ferro engine loads QEMU's libslirp); Developer ID builds need it for
+# notarization, and qemu.entitlements allows QEMU's JIT.
 sign_code() {
     if [ "$identity" = "-" ]; then
         codesign --force --sign - "$@"
@@ -67,7 +68,7 @@ if [ -d "$qemu_dir" ]; then
     done
 fi
 if [ "$identity" = "-" ]; then
-    codesign --force --sign - --options runtime --entitlements ferro.entitlements "$app"
+    codesign --force --sign - --entitlements ferro.entitlements "$app"
 else
     codesign --force --sign "$identity" --options runtime --timestamp --entitlements ferro.entitlements "$app"
 fi

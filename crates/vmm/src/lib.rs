@@ -18,6 +18,7 @@
 //! | [`hypervisor`] | The backend traits, and the Hypervisor.framework backend |
 //! | [`arch`] | ARM64 specifics: exception syndromes, system registers, PSCI, timer, boot, device tree |
 //! | [`devices`] | Device models: the bus, GICv3, PL011 UART, PL031 RTC, PL061 GPIO, virtio |
+//! | [`net`] | Network backends for the virtio network card: user-mode NAT through libslirp |
 //! | [`layout`] | The guest physical memory map |
 //! | `vm`, `vcpu` | Building the machine and running each vCPU |
 //!
@@ -33,6 +34,7 @@ mod error;
 pub mod hypervisor;
 pub mod layout;
 pub mod memory;
+pub mod net;
 mod spec;
 mod vcpu;
 mod vm;

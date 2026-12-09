@@ -9,8 +9,8 @@ its own commit.
 | M1 | Boot a Linux kernel to a serial console | ✅ Done |
 | M2 | virtio block and entropy devices, power button | ✅ Done |
 | M3 | A Ferro engine: run VMs from the app | ✅ Done |
-| M4 | Networking (virtio-net over user-mode NAT) | ⏳ Next |
-| M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | Planned |
+| M4 | Networking (virtio-net over user-mode NAT) | ✅ Done |
+| M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | ⏳ Next |
 | M6 | Shared folders (virtio-fs) | Planned |
 | M7 | Firmware boot: UEFI, so installer ISOs boot | Planned |
 | M8 | Suspend to disk and snapshots | Planned |
@@ -66,11 +66,17 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 - The glue is `src/vmm_engine.rs`: bundle → `VmSpec`, console to `console.log` or the
   terminal, the VMM's `log` output to the run log (`FERRO_VMM_LOG` sets the level).
 
-## M4: networking
+## M4: networking ✅
 
-- virtio-net, with a user-mode NAT backend. The plan is libslirp, which Ferro already
-  builds and ships for QEMU (`target/qemu/lib`), loaded at run time.
-- A stable MAC address from the VM's config, as with the other engines.
+- virtio-net (MAC and link status features; no offloads yet), with frames for the guest
+  delivered from the backend's own thread.
+- A backend trait (`net::NetBackend`) and a libslirp backend: user-mode NAT with DHCP, DNS,
+  IPv6 and port forwards, loaded with `dlopen` from the libslirp Ferro ships with QEMU.
+- The Ferro engine gives NAT VMs the card, with the stable MAC address from the VM's
+  config, and a fresh NAT on every boot.
+- Ad hoc signed builds (the cargo runner, `bundle.sh` without an identity) leave the app
+  off the hardened runtime, as they already did for QEMU: its library validation needs a
+  Team ID to load libslirp. Developer ID builds keep it.
 
 ## M5: display and input
 
