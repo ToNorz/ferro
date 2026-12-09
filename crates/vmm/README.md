@@ -10,11 +10,11 @@ Virtualization.framework does all of that for you, but you can't change or exten
 With a VMM of its own, Ferro controls the whole virtual machine: which devices it has, how
 they behave, and what's coming next (see [milestones](docs/MILESTONES.md)).
 
-This is the same approach as [Firecracker](https://github.com/firecracker-microvm/firecracker),
-[crosvm](https://chromium.googlesource.com/crosvm/crosvm),
-[Cloud Hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor) and
-[libkrun](https://github.com/containers/libkrun): a small machine model of virtio devices
-and a few simple ARM peripherals, described to the guest with a device tree.
+It's written from scratch for Ferro: it doesn't embed or wrap another VMM (no QEMU,
+libkrun, OpenVMM or crosvm code). Its only dependencies are `libc`, `log`, `thiserror` and
+`vm-fdt`, a small library that writes device tree blobs. The design is the usual one for
+lightweight VMMs: a small machine model of virtio devices and a few simple ARM
+peripherals, described to the guest with a device tree.
 
 ## What it runs today
 
