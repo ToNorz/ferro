@@ -79,6 +79,35 @@ pub trait Vcpu {
     fn kicker(&self) -> Arc<dyn Kick>;
 }
 
+/// How the guest may use a mapped region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// Loads.
+    pub read: bool,
+    /// Stores. Without it, stores trap as MMIO writes.
+    pub write: bool,
+    /// Instruction fetches.
+    pub exec: bool,
+}
+
+impl Access {
+    /// Read, write and execute: RAM.
+    pub const ALL: Access = Access { read: true, write: true, exec: true };
+    /// Read-only: stores trap.
+    pub const READ: Access = Access { read: true, write: false, exec: false };
+    /// Read and execute: firmware run in place, whose stores trap.
+    pub const READ_EXEC: Access = Access { read: true, write: false, exec: true };
+}
+
+/// Maps host memory into the VM, from any thread, while it runs. Devices whose memory is
+/// sometimes mapped and sometimes trapped (flash) hold one.
+pub trait MemoryMapper: Send + Sync {
+    /// Map `region` at its guest address with `access`.
+    fn map(&self, region: &GuestMemory, access: Access) -> Result<()>;
+    /// Remove `region` from the VM, so accesses to it trap as MMIO.
+    fn unmap(&self, region: &GuestMemory) -> Result<()>;
+}
+
 /// A hypervisor with one VM.
 pub trait Hypervisor: Sync {
     /// The backend's vCPU type.
@@ -88,6 +117,8 @@ pub trait Hypervisor: Sync {
     fn map_ram(&self, mem: &GuestMemory) -> Result<()>;
     /// Remove guest RAM from the VM.
     fn unmap_ram(&self, mem: &GuestMemory) -> Result<()>;
+    /// Something that maps other regions (flash) into the VM, from any thread.
+    fn mapper(&self) -> Arc<dyn MemoryMapper>;
     /// Create vCPU number `index` on the calling thread, which must be the thread that runs
     /// it.
     fn create_vcpu(&self, index: usize) -> Result<Self::Vcpu>;

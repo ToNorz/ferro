@@ -1,11 +1,15 @@
 //! Device models: what the guest finds on its bus.
 
 pub mod bus;
+pub mod fw_cfg;
 pub mod gic;
 pub mod irq;
+pub mod pci;
+pub mod pflash;
 pub mod pl011;
 pub mod pl031;
 pub mod pl061;
+pub mod ramfb;
 pub mod virtio;
 
 /// The little-endian value of a 1 to 8 byte register access.

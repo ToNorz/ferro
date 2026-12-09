@@ -244,6 +244,7 @@ impl Gpu {
             return cmd::ERR_INVALID_PARAMETER;
         }
         self.scanout = Scanout { resource: id, rect };
+        self.screen.set_gpu_active(true);
         {
             let mut frame = self.screen.frame();
             if (frame.width, frame.height) != (rect.width, rect.height) {
@@ -259,6 +260,7 @@ impl Gpu {
 
     fn blank(&mut self) {
         self.scanout = Scanout::default();
+        self.screen.set_gpu_active(false);
         *self.screen.frame() = crate::display::Frame::default();
         self.screen.changed();
     }

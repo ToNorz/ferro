@@ -735,10 +735,8 @@ impl FerroApp {
             (Arch::Arm64, Engine::Apple) => "Apple's Virtualization framework".to_string(),
             (Arch::Arm64, Engine::Qemu) => "QEMU, accelerated by Hypervisor.framework".to_string(),
             (Arch::Arm64, Engine::Ferro) => match c.ferro_vmm_ready() {
-                Ok(()) => {
-                    "Ferro's own VMM on Hypervisor.framework. Early: serial console, disks, no network or display yet"
-                        .to_string()
-                }
+                Ok(()) => "Ferro's own VMM on Hypervisor.framework: UEFI or a kernel, display, network, shared folders"
+                    .to_string(),
                 Err(why) => format!("Ferro's own VMM on Hypervisor.framework · {why}"),
             },
         };

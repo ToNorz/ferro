@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use self::ffi::*;
-use super::{ExceptionExit, Hypervisor, Kick, Reg, Vcpu, VcpuExit};
+use super::{Access, ExceptionExit, Hypervisor, Kick, MemoryMapper, Reg, Vcpu, VcpuExit};
 use crate::arch::aarch64::sysreg::SysReg;
 use crate::memory::GuestMemory;
 use crate::{Error, Result};
@@ -80,8 +80,38 @@ impl Drop for Hvf {
     }
 }
 
+/// Maps regions into this process's one VM. Hypervisor.framework's mapping calls are
+/// VM-wide and may be made from any thread.
+struct HvfMapper;
+
+impl MemoryMapper for HvfMapper {
+    fn map(&self, region: &GuestMemory, access: Access) -> Result<()> {
+        let mut flags = 0;
+        for (on, flag) in
+            [(access.read, HV_MEMORY_READ), (access.write, HV_MEMORY_WRITE), (access.exec, HV_MEMORY_EXEC)]
+        {
+            if on {
+                flags |= flag;
+            }
+        }
+        // SAFETY: the host range is the region's own page-aligned mapping, which the device
+        // owning it keeps alive and unmaps before freeing.
+        let ret = unsafe { hv_vm_map(region.host_address().cast(), region.base(), region.size() as usize, flags) };
+        check("hv_vm_map", ret)
+    }
+
+    fn unmap(&self, region: &GuestMemory) -> Result<()> {
+        // SAFETY: unmapping a range has no memory safety preconditions.
+        check("hv_vm_unmap", unsafe { hv_vm_unmap(region.base(), region.size() as usize) })
+    }
+}
+
 impl Hypervisor for Hvf {
     type Vcpu = HvfVcpu;
+
+    fn mapper(&self) -> Arc<dyn MemoryMapper> {
+        Arc::new(HvfMapper)
+    }
 
     fn map_ram(&self, mem: &GuestMemory) -> Result<()> {
         let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;

@@ -186,10 +186,16 @@ impl<W: Write> Write for LineFlushed<W> {
 
 /// Everything about the VM that doesn't change between boots.
 struct Boot {
-    kernel: Vec<u8>,
-    initrd: Option<Vec<u8>>,
-    cmdline: String,
+    media: Media,
     disks: Vec<DiskSpec>,
+}
+
+/// How the VM starts.
+enum Media {
+    /// A Linux kernel, booted directly.
+    Kernel { image: Vec<u8>, initrd: Option<Vec<u8>>, cmdline: String },
+    /// UEFI firmware (EDK2), which boots the disks or an installer ISO.
+    Firmware { code: Vec<u8>, vars: PathBuf, installer: bool },
 }
 
 impl Boot {
@@ -198,25 +204,46 @@ impl Boot {
         if let Err(why) = cfg.ferro_vmm_ready() {
             bail!("the Ferro engine can't run {}: {why}", cfg.name);
         }
-        let kb = cfg.kernel_boot.as_ref().expect("checked by ferro_vmm_ready");
-        let kernel_path = crate::kernel::prepare(&kb.kernel, &bundle.path.join("kernel.unpacked"))?;
-        let kernel = fs::read(&kernel_path).with_context(|| format!("reading {}", kernel_path.display()))?;
-        let initrd = match &kb.initrd {
-            Some(path) => Some(fs::read(path).with_context(|| format!("reading initrd {}", path.display()))?),
-            None => None,
+        let media = match &cfg.kernel_boot {
+            Some(kb) => {
+                let kernel_path = crate::kernel::prepare(&kb.kernel, &bundle.path.join("kernel.unpacked"))?;
+                let image = fs::read(&kernel_path).with_context(|| format!("reading {}", kernel_path.display()))?;
+                let initrd = match &kb.initrd {
+                    Some(path) => Some(fs::read(path).with_context(|| format!("reading initrd {}", path.display()))?),
+                    None => None,
+                };
+                Media::Kernel { image, initrd, cmdline: cmdline(&kb.cmdline) }
+            }
+            None => firmware(bundle, iso.or(cfg.iso.as_ref()).is_some())?,
         };
-        Ok(Boot { kernel, initrd, cmdline: cmdline(&kb.cmdline), disks: disks(bundle, iso)? })
+        Ok(Boot { media, disks: disks(bundle, iso)? })
+    }
+
+    /// What the status line says it boots.
+    fn describe(&self) -> String {
+        match &self.media {
+            Media::Kernel { cmdline, .. } => format!("kernel, `{cmdline}`"),
+            Media::Firmware { .. } => "UEFI firmware".into(),
+        }
     }
 
     fn spec(&self, cfg: &VmConfig, console: ConsoleSpec) -> VmSpec {
+        let boot = match &self.media {
+            Media::Kernel { image, initrd, cmdline } => ferro_vmm::Boot::Kernel(KernelSpec {
+                image: image.clone(),
+                initrd: initrd.clone(),
+                cmdline: cmdline.clone(),
+            }),
+            Media::Firmware { code, vars, installer } => ferro_vmm::Boot::Firmware(ferro_vmm::FirmwareSpec {
+                code: code.clone(),
+                vars: vars.clone(),
+                boot_order: boot_order(*installer),
+            }),
+        };
         VmSpec {
             cpus: cfg.cpus,
             memory_mib: cfg.memory_mib,
-            kernel: KernelSpec {
-                image: self.kernel.clone(),
-                initrd: self.initrd.clone(),
-                cmdline: self.cmdline.clone(),
-            },
+            boot,
             disks: self.disks.clone(),
             console,
             entropy: true,
@@ -225,6 +252,31 @@ impl Boot {
             filesystems: Vec::new(),
         }
     }
+}
+
+/// The firmware's boot order: the installer ISO first while one is attached (it's the
+/// disk after the system disk), then the system disk.
+fn boot_order(installer: bool) -> Vec<usize> {
+    if installer { vec![1, 0] } else { vec![0] }
+}
+
+/// Where the Ferro engine keeps the firmware's variables, in the VM's bundle. Separate from
+/// the QEMU engine's, since the two show the firmware different devices.
+pub const VARS_FILE: &str = "ferro-vars.fd";
+
+/// EDK2, from the QEMU that comes with Ferro, and the VM's variable store, started from
+/// QEMU's empty one the first time.
+fn firmware(bundle: &Bundle, installer: bool) -> Result<Media> {
+    let install = crate::qemu::find(crate::config::Arch::Arm64)
+        .context("the Ferro engine boots without a kernel through the UEFI firmware that comes with Ferro's QEMU")?;
+    let code =
+        fs::read(&install.firmware_code).with_context(|| format!("reading {}", install.firmware_code.display()))?;
+    let vars = bundle.path.join(VARS_FILE);
+    if !vars.exists() {
+        fs::copy(&install.firmware_vars, &vars)
+            .with_context(|| format!("copying {}", install.firmware_vars.display()))?;
+    }
+    Ok(Media::Firmware { code, vars, installer })
 }
 
 /// Run a VM on Ferro's VMM in this process until it powers off. Called by `runner::run`.
@@ -283,8 +335,11 @@ fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen
     let cfg = &bundle.config;
     loop {
         status(&format!(
-            "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, `{}`",
-            cfg.name, cfg.cpus, cfg.memory_mib, boot.cmdline
+            "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, {}",
+            cfg.name,
+            cfg.cpus,
+            cfg.memory_mib,
+            boot.describe()
         ));
         let mut spec = boot.spec(cfg, console(bundle, screen.is_none())?);
         // A fresh NAT for every boot, as a reboot of a real machine would get a new link.

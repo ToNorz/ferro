@@ -47,6 +47,8 @@ pub struct MachineDescription<'a> {
     pub rng_seed: [u8; 32],
     /// How many virtio-mmio slots are in use, from slot 0 up.
     pub virtio_slots: usize,
+    /// Whether the machine has flash (for firmware boot).
+    pub flash: bool,
 }
 
 /// Build the device tree blob.
@@ -61,6 +63,10 @@ pub fn build(m: &MachineDescription) -> Result<Vec<u8>> {
 
     chosen(&mut fdt, m)?;
     memory(&mut fdt, m.memory)?;
+    if m.flash {
+        flash(&mut fdt)?;
+        fw_cfg(&mut fdt)?;
+    }
     cpus(&mut fdt, m.cpus)?;
     psci(&mut fdt)?;
     gic(&mut fdt, m.cpus)?;
@@ -70,6 +76,7 @@ pub fn build(m: &MachineDescription) -> Result<Vec<u8>> {
     primecell(&mut fdt, "pl031", layout::RTC_BASE, spi::RTC, &["apb_pclk"])?;
     gpio(&mut fdt)?;
     power_button(&mut fdt)?;
+    pcie(&mut fdt)?;
     for slot in 0..m.virtio_slots {
         virtio_mmio(&mut fdt, slot)?;
     }
@@ -89,7 +96,9 @@ fn uart_path() -> String {
 
 fn chosen(fdt: &mut FdtWriter, m: &MachineDescription) -> Result<()> {
     let node = fdt.begin_node("chosen")?;
-    fdt.property_string("bootargs", m.cmdline)?;
+    if !m.cmdline.is_empty() {
+        fdt.property_string("bootargs", m.cmdline)?;
+    }
     fdt.property_string("stdout-path", &uart_path())?;
     if let Some((start, end)) = m.initrd {
         fdt.property_u64("linux,initrd-start", start)?;
@@ -97,6 +106,78 @@ fn chosen(fdt: &mut FdtWriter, m: &MachineDescription) -> Result<()> {
     }
     fdt.property("rng-seed", &m.rng_seed)?;
     fdt.property_u64("kaslr-seed", u64::from_le_bytes(m.rng_seed[..8].try_into().expect("8 bytes")))?;
+    Ok(fdt.end_node(node)?)
+}
+
+/// Both flash banks as one CFI flash device, as QEMU describes them.
+fn flash(fdt: &mut FdtWriter) -> Result<()> {
+    let base = layout::FLASH_BASE;
+    let node = fdt.begin_node(&format!("flash@{base:x}"))?;
+    fdt.property_string("compatible", "cfi-flash")?;
+    let size = layout::FLASH_BANK_SIZE;
+    fdt.property_array_u64("reg", &[base, size, base + size, size])?;
+    fdt.property_u32("bank-width", 4)?;
+    Ok(fdt.end_node(node)?)
+}
+
+/// QEMU's firmware configuration interface.
+fn fw_cfg(fdt: &mut FdtWriter) -> Result<()> {
+    let base = layout::FW_CFG_BASE;
+    let node = fdt.begin_node(&format!("fw-cfg@{base:x}"))?;
+    fdt.property_string("compatible", "qemu,fw-cfg-mmio")?;
+    fdt.property_array_u64("reg", &[base, crate::devices::fw_cfg::SIZE])?;
+    fdt.property_null("dma-coherent")?;
+    Ok(fdt.end_node(node)?)
+}
+
+/// The PCIe host bridge, as QEMU's virt board describes its low regions.
+fn pcie(fdt: &mut FdtWriter) -> Result<()> {
+    let node = fdt.begin_node(&format!("pcie@{:x}", layout::PCIE_MMIO_BASE))?;
+    fdt.property_string("compatible", "pci-host-ecam-generic")?;
+    fdt.property_string("device_type", "pci")?;
+    fdt.property_array_u64("reg", &[layout::PCIE_ECAM_BASE, layout::PCIE_ECAM_SIZE])?;
+    fdt.property_array_u32("bus-range", &[0, layout::PCIE_BUSES - 1])?;
+    fdt.property_u32("#address-cells", 3)?;
+    fdt.property_u32("#size-cells", 2)?;
+    fdt.property_u32("linux,pci-domain", 0)?;
+    fdt.property_null("dma-coherent")?;
+    // (PCI address: space, high, low) (CPU address: high, low) (size: high, low)
+    let (io, mem32) = (0x0100_0000u32, 0x0200_0000u32);
+    let hi = |v: u64| (v >> 32) as u32;
+    let lo = |v: u64| v as u32;
+    let (pio, pio_size) = (layout::PCIE_PIO_BASE, layout::PCIE_PIO_SIZE);
+    let (mmio, mmio_size) = (layout::PCIE_MMIO_BASE, layout::PCIE_MMIO_SIZE);
+    fdt.property_array_u32(
+        "ranges",
+        &[
+            io,
+            0,
+            0,
+            hi(pio),
+            lo(pio),
+            hi(pio_size),
+            lo(pio_size),
+            mem32,
+            hi(mmio),
+            lo(mmio),
+            hi(mmio),
+            lo(mmio),
+            hi(mmio_size),
+            lo(mmio_size),
+        ],
+    )?;
+    // INTx: four slots' four pins, swizzled onto four SPIs.
+    fdt.property_u32("#interrupt-cells", 1)?;
+    fdt.property_array_u32("interrupt-map-mask", &[0x1800, 0, 0, 7])?;
+    let mut map = Vec::new();
+    for slot in 0..4u32 {
+        for pin in 1..=4u32 {
+            let spi = spi::PCI_INTX + (slot + pin - 1) % 4;
+            // Child address and pin; the GIC (two address cells) and its SPI.
+            map.extend_from_slice(&[slot << 11, 0, 0, pin, phandle::GIC, 0, 0, irq::TYPE_SPI, spi, irq::LEVEL_HIGH]);
+        }
+    }
+    fdt.property_array_u32("interrupt-map", &map)?;
     Ok(fdt.end_node(node)?)
 }
 
@@ -135,6 +216,9 @@ fn gic(fdt: &mut FdtWriter, cpus: usize) -> Result<()> {
     fdt.property_string("compatible", "arm,gic-v3")?;
     fdt.property_null("interrupt-controller")?;
     fdt.property_u32("#interrupt-cells", 3)?;
+    // Address cells for interrupt-map entries that point here (PCI's).
+    fdt.property_u32("#address-cells", 2)?;
+    fdt.property_u32("#size-cells", 2)?;
     let redist_size = cpus as u64 * layout::GIC_REDIST_SIZE;
     fdt.property_array_u64(
         "reg",
@@ -279,6 +363,7 @@ pub(crate) mod tests {
             initrd: Some((0x4800_0000, 0x4810_0000)),
             rng_seed: [7; 32],
             virtio_slots: 2,
+            flash: false,
         }
     }
 

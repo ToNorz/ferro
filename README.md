@@ -255,12 +255,17 @@ off at once.
 
 Ferro also has a virtual machine monitor of its own, written in Rust on Hypervisor.framework
 ([`crates/vmm`](crates/vmm/README.md)). Pick **Ferro** under *Boot ▸ Engine* for an ARM64
-Linux VM, then choose a kernel (`vmlinuz` or `Image`) and, usually, its initrd under *Boot*.
-It's early, and it's a separate engine, so the Apple and QEMU engines work as before.
+Linux VM and attach an installer ISO, as with the other engines. It's early, and it's a
+separate engine, so the Apple and QEMU engines work as before.
 
-- It has no firmware yet, so it boots the kernel directly. The command line defaults to
-  `root=/dev/vda1 rw` (set `kernel_boot.cmdline` in the VM's `config.json` to change it),
-  and `console=ttyAMA0` is always added.
+- It boots through UEFI firmware (the EDK2 that comes with Ferro's QEMU): an attached ISO
+  first, then the installed system. The firmware's settings and boot entries are kept in
+  `ferro-vars.fd` in the VM's bundle. The firmware and boot menus show on screen, but take
+  keyboard input only from the serial console (`ferro --run <name> --headless`) for now.
+- Or it boots a kernel directly, if you choose one (`vmlinuz` or `Image`) and its initrd
+  under *Boot*. The command line defaults to `root=/dev/vda1 rw` (set
+  `kernel_boot.cmdline` in the VM's `config.json` to change it), and `console=ttyAMA0` is
+  always added.
 - The VM gets a serial console (in `console.log`, or the terminal with
   `ferro --run <name> --headless`), its disk as `/dev/vda`, installer ISOs read-only after
   it, an entropy source and a power button, which **Shut Down** presses.

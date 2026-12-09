@@ -3,6 +3,11 @@
 //! Laid out like QEMU's `virt` board, so guest kernels need nothing special. The device tree
 //! (`arch::aarch64::fdt`) describes exactly these addresses and interrupts to the guest.
 
+/// Flash: two banks, firmware code then firmware variables, as on QEMU's virt board.
+pub const FLASH_BASE: u64 = 0;
+/// Size of each flash bank.
+pub const FLASH_BANK_SIZE: u64 = 64 << 20;
+
 /// GICv3 distributor.
 pub const GIC_DIST_BASE: u64 = 0x0800_0000;
 /// Size of the distributor's register frame.
@@ -16,6 +21,8 @@ pub const GIC_REDIST_SIZE: u64 = 0x2_0000;
 pub const UART_BASE: u64 = 0x0900_0000;
 /// PL031 real-time clock.
 pub const RTC_BASE: u64 = 0x0901_0000;
+/// QEMU's firmware configuration interface, for firmware boot.
+pub const FW_CFG_BASE: u64 = 0x0902_0000;
 /// PL061 GPIO controller.
 pub const GPIO_BASE: u64 = 0x0903_0000;
 /// Size of each of the PrimeCell peripherals above.
@@ -27,6 +34,22 @@ pub const VIRTIO_MMIO_BASE: u64 = 0x0A00_0000;
 pub const VIRTIO_MMIO_SIZE: u64 = 0x200;
 /// How many virtio-mmio slots there are.
 pub const VIRTIO_MMIO_SLOTS: usize = 32;
+
+/// PCIe: the 32-bit memory window for device BARs, the I/O port window, and ECAM
+/// configuration space for buses 0 to 15. QEMU's virt board's low PCIe regions.
+pub const PCIE_MMIO_BASE: u64 = 0x1000_0000;
+/// Size of the PCIe memory window.
+pub const PCIE_MMIO_SIZE: u64 = 0x2eff_0000;
+/// The PCIe I/O port window.
+pub const PCIE_PIO_BASE: u64 = 0x3eff_0000;
+/// Size of the I/O port window.
+pub const PCIE_PIO_SIZE: u64 = 0x1_0000;
+/// ECAM configuration space.
+pub const PCIE_ECAM_BASE: u64 = 0x3f00_0000;
+/// Size of ECAM: 1 MiB per bus.
+pub const PCIE_ECAM_SIZE: u64 = 0x100_0000;
+/// The buses ECAM covers.
+pub const PCIE_BUSES: u32 = (PCIE_ECAM_SIZE >> 20) as u32;
 
 /// Guest RAM starts here.
 pub const RAM_BASE: u64 = 0x4000_0000;
@@ -42,6 +65,8 @@ pub mod spi {
     pub const UART: u32 = 1;
     /// PL031 real-time clock.
     pub const RTC: u32 = 2;
+    /// PCI INTA to INTD.
+    pub const PCI_INTX: u32 = 3;
     /// PL061 GPIO controller.
     pub const GPIO: u32 = 7;
     /// The first virtio-mmio slot; slot `n` uses `VIRTIO_MMIO_BASE + n`.
@@ -62,12 +87,17 @@ pub const fn virtio_mmio_base(slot: usize) -> u64 {
 
 // The map is checked when the crate compiles: regions don't overlap and interrupts fit.
 const _: () = {
+    assert!(FLASH_BASE + 2 * FLASH_BANK_SIZE <= GIC_DIST_BASE);
     assert!(GIC_DIST_BASE + GIC_DIST_SIZE <= GIC_REDIST_BASE);
     assert!(GIC_REDIST_BASE + MAX_VCPUS as u64 * GIC_REDIST_SIZE <= UART_BASE);
-    assert!(UART_BASE + PRIMECELL_SIZE <= RTC_BASE && RTC_BASE + PRIMECELL_SIZE <= GPIO_BASE);
+    assert!(UART_BASE + PRIMECELL_SIZE <= RTC_BASE && RTC_BASE + PRIMECELL_SIZE <= FW_CFG_BASE);
+    assert!(FW_CFG_BASE + 0x18 <= GPIO_BASE);
     assert!(GPIO_BASE + PRIMECELL_SIZE <= VIRTIO_MMIO_BASE);
-    assert!(VIRTIO_MMIO_BASE + VIRTIO_MMIO_SLOTS as u64 * VIRTIO_MMIO_SIZE <= RAM_BASE);
-    assert!(spi::UART < spi::RTC && spi::RTC < spi::GPIO && spi::GPIO < spi::VIRTIO_MMIO_BASE);
+    assert!(VIRTIO_MMIO_BASE + VIRTIO_MMIO_SLOTS as u64 * VIRTIO_MMIO_SIZE <= PCIE_MMIO_BASE);
+    assert!(PCIE_MMIO_BASE + PCIE_MMIO_SIZE <= PCIE_PIO_BASE && PCIE_PIO_BASE + PCIE_PIO_SIZE <= PCIE_ECAM_BASE);
+    assert!(PCIE_ECAM_BASE + PCIE_ECAM_SIZE <= RAM_BASE);
+    assert!(spi::UART < spi::RTC && spi::RTC < spi::PCI_INTX && spi::PCI_INTX + 4 <= spi::GPIO);
+    assert!(spi::GPIO < spi::VIRTIO_MMIO_BASE);
     assert!(spi::VIRTIO_MMIO_BASE + VIRTIO_MMIO_SLOTS as u32 <= spi::COUNT);
 };
 

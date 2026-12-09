@@ -14,8 +14,10 @@ out under **Changed**.
   in Rust on Hypervisor.framework (`crates/vmm`, the `ferro-vmm` crate): a userspace GICv3,
   the virtual timer, PSCI, a PL011 serial console, a PL031 clock, virtio block and entropy
   devices and a power button, described to the guest with a device tree. Pick **Ferro**
-  under *Boot ▸ Engine* for an ARM64 Linux VM and choose a kernel to boot. No suspend
-  yet.
+  under *Boot ▸ Engine* for an ARM64 Linux VM. No suspend yet.
+- **UEFI boot on the Ferro engine.** Ferro-engine VMs boot installer ISOs and installed
+  systems through UEFI firmware, as on the other engines, with the boot logo and menus on
+  screen. Choosing a kernel to boot directly is now optional.
 - **Shared folders on the Ferro engine,** over virtio-fs with Ferro's own file server, the
   same way as on the Apple engine: `mount -t virtiofs ferro /mnt` in a Linux guest.
 - **A window for the Ferro engine.** Its VMs get a virtio display, keyboard and mouse in a

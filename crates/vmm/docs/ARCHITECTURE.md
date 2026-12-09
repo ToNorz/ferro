@@ -44,12 +44,18 @@ need nothing special:
 
 | Guest physical address | Size | What | Interrupt (SPI) |
 |---|---|---|---|
+| `0x0000_0000` | 64 MiB | Flash bank 0: firmware code (firmware boot) | |
+| `0x0400_0000` | 64 MiB | Flash bank 1: firmware variables (firmware boot) | |
 | `0x0800_0000` | 64 KiB | GICv3 distributor | |
 | `0x080A_0000` | 128 KiB per vCPU | GICv3 redistributors | |
 | `0x0900_0000` | 4 KiB | PL011 serial port (`ttyAMA0`) | 1 |
 | `0x0901_0000` | 4 KiB | PL031 real-time clock | 2 |
+| `0x0902_0000` | 24 B | QEMU `fw_cfg` (firmware boot) | |
 | `0x0903_0000` | 4 KiB | PL061 GPIO (power button on line 3) | 7 |
 | `0x0A00_0000` | 32 × 512 B | virtio-mmio slots | 16 + slot |
+| `0x1000_0000` | 752 MiB | PCIe memory window (no devices yet) | 3–6 (INTx) |
+| `0x3EFF_0000` | 64 KiB | PCIe I/O window | |
+| `0x3F00_0000` | 16 MiB | PCIe ECAM, buses 0–15 | |
 | `0x4000_0000` | guest RAM | RAM | |
 
 The constants are in `layout.rs`, and `arch/aarch64/fdt.rs` describes exactly this to the
@@ -189,6 +195,27 @@ connections become ordinary sockets in the VMM's process, so there are no privil
 entitlements involved, and port forwards (`net::PortForward`) let the Mac reach services
 in the guest. The card offers no offloads yet: the guest checksums and segments its own
 traffic.
+
+## Firmware boot
+
+With `Boot::Firmware`, the machine boots EDK2's `ArmVirtQemu` build, which expects QEMU's
+virt board; this machine's layout is that board's, so the firmware needs no changes.
+
+- `devices/pflash.rs`: two CFI flash banks with Intel's command set. In read-array mode a
+  bank is mapped into the guest (`hypervisor::MemoryMapper`), executable for the code
+  bank, so the firmware runs in place and reads its variables with any instruction; stores
+  trap as commands. A command that leaves read-array mode unmaps the bank so its status
+  reads trap too, and returning to read-array mode maps it again. Program and erase write
+  through to the variable file.
+- `devices/fw_cfg.rs`: QEMU's `fw_cfg`, with DMA, serving `bootorder` (the disks to boot
+  from, which EDK2 applies on every boot) and `etc/ramfb`.
+- `devices/ramfb.rs`: the firmware draws its console into a framebuffer in RAM whose
+  address it writes to `etc/ramfb`. A thread copies it to the screen until the guest's
+  virtio-gpu shows something, since EDK2 only drives PCI display devices itself.
+- `devices/pci.rs`: an empty PCIe host bridge. EDK2 applies the host's boot order only if a
+  PCI root bridge exists, and PCI devices will need it.
+- The vCPU starts at flash address 0 with the device tree at the start of RAM, where
+  ArmVirtQemu looks for it. The firmware passes the tree on to the OS it boots.
 
 ## Lifecycle
 

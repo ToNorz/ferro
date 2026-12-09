@@ -21,8 +21,8 @@ pub struct VmSpec {
     pub cpus: usize,
     /// RAM in MiB.
     pub memory_mib: u64,
-    /// The kernel to boot.
-    pub kernel: KernelSpec,
+    /// What to boot: a Linux kernel, or firmware.
+    pub boot: Boot,
     /// Disks, in the order the guest sees them: the first is `/dev/vda`.
     pub disks: Vec<DiskSpec>,
     /// Where the serial console's output goes.
@@ -45,6 +45,29 @@ pub struct DiskSpec {
     pub path: PathBuf,
     /// Whether the guest is refused writes.
     pub read_only: bool,
+}
+
+/// What a VM boots.
+pub enum Boot {
+    /// A Linux kernel, booted directly with a device tree.
+    Kernel(KernelSpec),
+    /// UEFI firmware run from flash, which boots whatever the disks hold.
+    Firmware(FirmwareSpec),
+}
+
+/// UEFI firmware: EDK2's `ArmVirtQemu` build, for QEMU's `virt` board, whose layout this
+/// machine shares. It's run from the first flash bank and keeps its variables (boot
+/// entries and settings) in the second.
+pub struct FirmwareSpec {
+    /// The firmware image, such as QEMU's `edk2-aarch64-code.fd`. At most 64 MiB.
+    pub code: Vec<u8>,
+    /// The file holding the firmware's variables. It's created if missing, and grown to
+    /// 64 MiB of erased flash; start it from QEMU's `edk2-arm-vars.fd` or let it be blank.
+    pub vars: PathBuf,
+    /// The disks to boot from, in order, as indices into [`VmSpec::disks`]: an installer
+    /// ISO first, say, then the system disk. The firmware tries these before its other boot
+    /// options, which it keeps.
+    pub boot_order: Vec<usize>,
 }
 
 /// A Linux kernel to boot directly.
@@ -101,12 +124,19 @@ impl VmSpec {
         if devices > VIRTIO_MMIO_SLOTS {
             return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
         }
+        if let Boot::Firmware(fw) = &self.boot
+            && let Some(&bad) = fw.boot_order.iter().find(|&&i| i >= self.disks.len())
+        {
+            return Err(Error::Config(format!("boot order names disk {bad}, but there are {}", self.disks.len())));
+        }
         for fs in &self.filesystems {
             if fs.tag.is_empty() || fs.tag.len() > MAX_TAG_LEN {
                 return Err(Error::Config(format!("virtio-fs tag {:?} must be 1 to {MAX_TAG_LEN} bytes", fs.tag)));
             }
         }
-        if self.kernel.cmdline.len() >= 4096 {
+        if let Boot::Kernel(kernel) = &self.boot
+            && kernel.cmdline.len() >= 4096
+        {
             return Err(Error::Config("the kernel command line is longer than 4095 bytes".into()));
         }
         Ok(())
@@ -122,7 +152,11 @@ pub(crate) mod tests {
         VmSpec {
             cpus,
             memory_mib: 128,
-            kernel: KernelSpec { image: fake_image(0, 1 << 20, 4096), initrd: None, cmdline: "console=ttyAMA0".into() },
+            boot: Boot::Kernel(KernelSpec {
+                image: fake_image(0, 1 << 20, 4096),
+                initrd: None,
+                cmdline: "console=ttyAMA0".into(),
+            }),
             disks: Vec::new(),
             console: ConsoleSpec::discard(),
             entropy: false,
@@ -143,7 +177,9 @@ pub(crate) mod tests {
         s.memory_mib = MAX_MEMORY_MIB + 1;
         assert!(s.validate(8).is_err());
         s.memory_mib = 1024;
-        s.kernel.cmdline = "x".repeat(5000);
+        if let Boot::Kernel(k) = &mut s.boot {
+            k.cmdline = "x".repeat(5000);
+        }
         assert!(s.validate(8).is_err());
         let mut s = spec(1);
         s.disks = vec![DiskSpec { path: "disk.img".into(), read_only: false }; 32];

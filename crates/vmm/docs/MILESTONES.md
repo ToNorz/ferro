@@ -12,8 +12,8 @@ its own commit.
 | M4 | Networking (virtio-net over user-mode NAT) | ✅ Done |
 | M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | ✅ Done |
 | M6 | Shared folders (virtio-fs) | ✅ Done |
-| M7 | Firmware boot: UEFI, so installer ISOs boot | ⏳ Next |
-| M8 | Suspend to disk and snapshots | Planned |
+| M7 | Firmware boot: UEFI, so installer ISOs boot | ✅ Done |
+| M8 | Suspend to disk and snapshots | ⏳ Next |
 | M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | Planned |
 | M10 | Audio, clipboard, nested virtualization, 3D graphics | Planned |
 
@@ -118,10 +118,26 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 - Requests run on the vCPU thread that queued them. Not yet: DAX (mapping files into the
   guest), a thread pool for requests, and mapping host file owners to guest users.
 
-## M7: firmware boot
+## M7: firmware boot ✅
 
-- CFI flash emulation for EDK2's `ArmVirtQemu` firmware and its variable store, so a VM
-  can boot an installer ISO and then the installed system, like the other engines.
+- `Boot::Firmware`: EDK2's `ArmVirtQemu` (the build Ferro ships with QEMU) runs from flash
+  at address 0, with the device tree at the start of RAM.
+- CFI flash with Intel's command set: the code bank mapped executable, the variable bank
+  mapped read-only in read-array mode and trapped while taking commands, with writes kept
+  in the VM's variable file. The hypervisor gains `MemoryMapper` for mapping such regions
+  at run time.
+- QEMU's `fw_cfg` with DMA, serving `bootorder` so an attached installer ISO boots first
+  and the system disk after it, while the firmware keeps its own boot entries.
+- ramfb, so the firmware's logo, boot menu and GRUB show on the screen until Linux's
+  virtio-gpu takes over.
+- An empty PCIe host bridge (ECAM), as on QEMU's virt board, which EDK2's boot order code
+  needs, and where PCI devices will go.
+- The Ferro engine boots through UEFI when no kernel is set, with the firmware's variables
+  in `ferro-vars.fd` in the bundle.
+- Tested by installing Alpine from its ISO onto the virtual disk and booting the installed
+  system from it.
+- Not yet: a keyboard in the firmware and GRUB (EDK2 drives USB keyboards, not virtio
+  ones, so menus take input from the serial console), and Secure Boot (M9).
 
 ## M8: suspend and snapshots
 

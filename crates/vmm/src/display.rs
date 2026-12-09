@@ -44,6 +44,9 @@ struct ScreenState {
     preferred: Mutex<(u32, u32)>,
     /// Reaches the virtio-gpu of whichever VM is running.
     waker: DeviceWaker,
+    /// Whether the guest's virtio-gpu is showing something; until then the firmware's
+    /// framebuffer may be.
+    gpu_active: std::sync::atomic::AtomicBool,
 }
 
 /// The guest's screen. Cheap to clone; every clone is the same screen.
@@ -61,6 +64,7 @@ impl Screen {
                 generation: AtomicU64::new(0),
                 preferred: Mutex::new(clamp_size(width, height)),
                 waker: DeviceWaker::default(),
+                gpu_active: std::sync::atomic::AtomicBool::new(false),
             }),
         }
     }
@@ -102,6 +106,14 @@ impl Screen {
     /// Say the frame changed.
     pub(crate) fn changed(&self) {
         self.state.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn gpu_active(&self) -> bool {
+        self.state.gpu_active.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_gpu_active(&self, active: bool) {
+        self.state.gpu_active.store(active, Ordering::Release);
     }
 
     pub(crate) fn waker(&self) -> &DeviceWaker {

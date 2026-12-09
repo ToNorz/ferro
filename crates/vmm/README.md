@@ -13,14 +13,16 @@ they behave, and what's coming next (see [milestones](docs/MILESTONES.md)).
 It's written from scratch for Ferro: it doesn't embed or wrap another VMM (no QEMU,
 libkrun, OpenVMM or crosvm code). Its only dependencies are `libc`, `log`, `thiserror` and
 `vm-fdt`, a small library that writes device tree blobs. For networking it loads libslirp
-(the user-mode TCP/IP stack QEMU uses) at run time, if the caller asks for it. The design is the usual one for
-lightweight VMMs: a small machine model of virtio devices and a few simple ARM
-peripherals, described to the guest with a device tree.
+(the user-mode TCP/IP stack QEMU uses) at run time, if the caller asks for it. To boot
+installer ISOs it runs UEFI firmware the caller supplies (EDK2, which Ferro ships with its
+QEMU) inside the guest, as a PC runs its BIOS. The design is the usual one for lightweight
+VMMs: a small machine model of virtio devices and a few simple ARM peripherals, described
+to the guest with a device tree.
 
 ## What it runs today
 
-- ARM64 Linux, booted directly from a kernel `Image` (with an optional initrd), on up to
-  64 virtual CPUs.
+- ARM64 Linux on up to 64 virtual CPUs, booted through UEFI firmware (EDK2's
+  `ArmVirtQemu`, from disks or an installer ISO) or directly from a kernel `Image`.
 - A serial console (PL011) and a real-time clock (PL031).
 - virtio block devices (the system disk, plus read-only extras) and a virtio entropy
   source.
@@ -33,23 +35,23 @@ peripherals, described to the guest with a device tree.
 - Shared folders over virtio-fs, served by the VMM's own FUSE server and confined to the
   shared directories.
 
-Not yet: firmware (EFI) boot, Windows. See the
+Not yet: suspend and snapshots, Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
 ## Using it
 
 ```rust,no_run
-use ferro_vmm::{ConsoleSpec, DiskSpec, KernelSpec, VmSpec};
+use ferro_vmm::{Boot, ConsoleSpec, DiskSpec, KernelSpec, VmSpec};
 
 # fn main() -> ferro_vmm::Result<()> {
 let spec = VmSpec {
     cpus: 2,
     memory_mib: 2048,
-    kernel: KernelSpec {
+    boot: Boot::Kernel(KernelSpec {
         image: std::fs::read("Image").unwrap(),
         initrd: None,
         cmdline: "console=ttyAMA0 root=/dev/vda rw".into(),
-    },
+    }),
     disks: vec![DiskSpec { path: "disk.img".into(), read_only: false }],
     console: ConsoleSpec::new(std::io::stdout()),
     entropy: true,
@@ -102,6 +104,10 @@ src/
     pl011.rs            serial port
     pl031.rs            real-time clock
     pl061.rs            GPIO controller, wired to the power button
+    pflash.rs           CFI flash for firmware code and variables
+    fw_cfg.rs           QEMU's firmware configuration interface: boot order, ramfb
+    ramfb.rs            the firmware's framebuffer
+    pci.rs              PCIe host bridge (ECAM)
     virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy
   net/                network backends: user-mode NAT through libslirp
   display.rs          the guest's screen and input events, for the host's window

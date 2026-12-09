@@ -15,7 +15,7 @@ fn main() -> ferro_vmm::Result<()> {
     use std::time::Duration;
 
     use ferro_vmm::display::{MouseButton, Screen};
-    use ferro_vmm::{ConsoleSpec, KernelSpec, VmSpec};
+    use ferro_vmm::{Boot, ConsoleSpec, KernelSpec, VmSpec};
 
     let args: Vec<String> = std::env::args().collect();
     let [_, kernel, initrd, cmdline, text, out] = &args[..] else {
@@ -26,11 +26,11 @@ fn main() -> ferro_vmm::Result<()> {
     let spec = VmSpec {
         cpus: 2,
         memory_mib: 1024,
-        kernel: KernelSpec {
+        boot: Boot::Kernel(KernelSpec {
             image: std::fs::read(kernel).expect("reading the kernel"),
             initrd: Some(std::fs::read(initrd).expect("reading the initrd")),
             cmdline: format!("{cmdline} console=ttyAMA0"),
-        },
+        }),
         disks: Vec::new(),
         console: ConsoleSpec::new(std::io::stdout()),
         entropy: true,

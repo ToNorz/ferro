@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::{ExceptionExit, Hypervisor, Kick, Reg, Vcpu, VcpuExit};
+use super::{Access, ExceptionExit, Hypervisor, Kick, MemoryMapper, Reg, Vcpu, VcpuExit};
 use crate::arch::aarch64::sysreg::SysReg;
 use crate::memory::GuestMemory;
 use crate::{Error, Result};
@@ -126,6 +126,8 @@ pub struct MockHypervisor {
     states: Arc<Mutex<HashMap<usize, Arc<Mutex<MockState>>>>>,
     counter: Arc<AtomicU64>,
     mapped: Arc<AtomicBool>,
+    /// What's mapped besides RAM.
+    pub mapper: Arc<MockMapper>,
 }
 
 impl MockHypervisor {
@@ -156,8 +158,31 @@ impl MockHypervisor {
     }
 }
 
+/// Records what's mapped, by guest address.
+#[derive(Default)]
+pub struct MockMapper {
+    /// Mapped regions by guest address, with their access.
+    pub mapped: Mutex<HashMap<u64, Access>>,
+}
+
+impl MemoryMapper for MockMapper {
+    fn map(&self, region: &GuestMemory, access: Access) -> Result<()> {
+        self.mapped.lock().unwrap().insert(region.base(), access);
+        Ok(())
+    }
+
+    fn unmap(&self, region: &GuestMemory) -> Result<()> {
+        self.mapped.lock().unwrap().remove(&region.base());
+        Ok(())
+    }
+}
+
 impl Hypervisor for MockHypervisor {
     type Vcpu = MockVcpu;
+
+    fn mapper(&self) -> Arc<dyn MemoryMapper> {
+        self.mapper.clone()
+    }
 
     fn map_ram(&self, _mem: &GuestMemory) -> Result<()> {
         self.mapped.store(true, Ordering::SeqCst);

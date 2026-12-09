@@ -12,11 +12,15 @@ use crate::arch::aarch64::linux::{self, BootLayout};
 use crate::arch::aarch64::sysreg::{affinity_of, mpidr_affinity};
 use crate::arch::aarch64::{fdt, psci};
 use crate::devices::bus::MmioBus;
+use crate::devices::fw_cfg::{self, FwCfg};
 use crate::devices::gic::{Gic, GicDistributor, GicRedistributors};
 use crate::devices::irq::IrqLine;
+use crate::devices::pci::EcamHost;
+use crate::devices::pflash::Pflash;
 use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
 use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
+use crate::devices::ramfb::{self, Ramfb};
 use crate::devices::virtio::block::Block;
 use crate::devices::virtio::fs::Fs;
 use crate::devices::virtio::gpu::Gpu;
@@ -28,7 +32,7 @@ use crate::display::MouseButton;
 use crate::hypervisor::{Hypervisor, Kick};
 use crate::layout::{self, spi, spi_intid};
 use crate::memory::GuestMemory;
-use crate::spec::VmSpec;
+use crate::spec::{Boot, VmSpec};
 use crate::{Result, entropy, vcpu};
 
 /// Why a VM stopped running.
@@ -147,6 +151,8 @@ pub(crate) struct Machine {
     pub(crate) gpio: Arc<Mutex<Pl061>>,
     keyboard: Option<Arc<InputEvents>>,
     tablet: Option<Arc<InputEvents>>,
+    /// The firmware's framebuffer and the screen it's copied onto.
+    ramfb: Option<(Arc<Ramfb>, crate::display::Screen)>,
     pub(crate) cpus: Vec<CpuSlot>,
     pub(crate) boot: BootLayout,
     stopping: AtomicBool,
@@ -326,6 +332,9 @@ impl VmHandle {
     }
 }
 
+/// How often the firmware's framebuffer is copied to the screen.
+const RAMFB_INTERVAL: Duration = Duration::from_millis(33);
+
 /// How long a power button press lasts.
 const POWER_BUTTON_PRESS: Duration = Duration::from_millis(100);
 
@@ -340,18 +349,58 @@ impl<H: Hypervisor> Vm<H> {
     pub fn new(hv: H, spec: VmSpec) -> Result<Vm<H>> {
         spec.validate(hv.max_vcpus())?;
         let memory = Arc::new(GuestMemory::new(layout::RAM_BASE, spec.memory_mib << 20)?);
-        let boot = linux::load(&memory, &spec.kernel.image, spec.kernel.initrd.as_deref())?;
+        let mut bus = MmioBus::new();
+        let mut ramfb_display = None;
+        let (boot, cmdline) = match &spec.boot {
+            Boot::Kernel(kernel) => {
+                (linux::load(&memory, &kernel.image, kernel.initrd.as_deref())?, kernel.cmdline.as_str())
+            }
+            Boot::Firmware(firmware) => {
+                // ArmVirtQemu runs from flash at 0 and finds the device tree at the start of
+                // RAM, as on QEMU's virt board.
+                let mapper = hv.mapper();
+                let size = layout::FLASH_BANK_SIZE;
+                let code = Pflash::read_only(layout::FLASH_BASE, size, &firmware.code, mapper.clone())?;
+                let vars = Pflash::backed_by(layout::FLASH_BASE + size, size, &firmware.vars, mapper)?;
+                for bank in [code, vars] {
+                    let (base, size) = bank.range();
+                    bus.insert(base, size, Arc::new(Mutex::new(bank)))?;
+                }
+                // Disks take the first virtio slots, in order.
+                let bases: Vec<u64> = firmware.boot_order.iter().map(|&disk| layout::virtio_mmio_base(disk)).collect();
+                let mut files = vec![fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&bases))];
+                if let Some(screen) = &spec.display {
+                    let fb = Arc::new(Ramfb::default());
+                    let config = fb.clone();
+                    files.push(fw_cfg::File::writable(
+                        "etc/ramfb",
+                        ramfb::CONFIG_LEN,
+                        Box::new(move |d| config.configure(d)),
+                    ));
+                    ramfb_display = Some((fb, screen.clone()));
+                }
+                let fw_cfg = FwCfg::new(files, memory.clone());
+                bus.insert(layout::FW_CFG_BASE, fw_cfg::SIZE, Arc::new(Mutex::new(fw_cfg)))?;
+                let layout = BootLayout {
+                    entry: layout::FLASH_BASE,
+                    kernel_end: memory.base(),
+                    dtb: memory.base(),
+                    initrd: None,
+                };
+                (layout, "")
+            }
+        };
 
         let gic = Gic::new(spec.cpus, spi::COUNT);
         let irq = |spi: u32| IrqLine::new(gic.clone(), spi_intid(spi));
         let uart = Arc::new(Mutex::new(Pl011::new(spec.console.output, irq(spi::UART))));
 
-        let mut bus = MmioBus::new();
         bus.insert(layout::GIC_DIST_BASE, layout::GIC_DIST_SIZE, Arc::new(Mutex::new(GicDistributor(gic.clone()))))?;
         let redist_size = spec.cpus as u64 * layout::GIC_REDIST_SIZE;
         bus.insert(layout::GIC_REDIST_BASE, redist_size, Arc::new(Mutex::new(GicRedistributors(gic.clone()))))?;
         bus.insert(layout::UART_BASE, layout::PRIMECELL_SIZE, uart.clone())?;
         bus.insert(layout::RTC_BASE, layout::PRIMECELL_SIZE, Arc::new(Mutex::new(Pl031::new())))?;
+        bus.insert(layout::PCIE_ECAM_BASE, layout::PCIE_ECAM_SIZE, Arc::new(Mutex::new(EcamHost)))?;
         let gpio = Arc::new(Mutex::new(Pl061::new(irq(spi::GPIO))));
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 
@@ -399,8 +448,9 @@ impl<H: Hypervisor> Vm<H> {
         let dtb = fdt::build(&fdt::MachineDescription {
             cpus: spec.cpus,
             memory: (memory.base(), memory.size()),
-            cmdline: &spec.kernel.cmdline,
+            cmdline,
             initrd: boot.initrd,
+            flash: matches!(spec.boot, Boot::Firmware(_)),
             rng_seed,
             virtio_slots,
         })?;
@@ -420,6 +470,7 @@ impl<H: Hypervisor> Vm<H> {
             gpio,
             keyboard,
             tablet,
+            ramfb: ramfb_display,
             cpus,
             boot,
             stopping: AtomicBool::new(false),
@@ -438,13 +489,24 @@ impl<H: Hypervisor> Vm<H> {
         let (hv, machine) = (&self.hv, &self.machine);
         let boot = &machine.boot;
         log::info!(
-            "booting {} vCPU(s), {} MiB: kernel at {:#x}, device tree at {:#x}",
+            "booting {} vCPU(s), {} MiB: entry at {:#x}, device tree at {:#x}",
             machine.cpus.len(),
             machine.memory.size() >> 20,
             boot.entry,
             boot.dtb
         );
         std::thread::scope(|scope| {
+            if let Some((fb, screen)) = &machine.ramfb {
+                let spawned = std::thread::Builder::new().name("ramfb".into()).spawn_scoped(scope, move || {
+                    while !machine.stopping() {
+                        fb.refresh(&machine.memory, screen);
+                        std::thread::sleep(RAMFB_INTERVAL);
+                    }
+                });
+                if let Err(e) = spawned {
+                    log::warn!("couldn't start the firmware display thread: {e}");
+                }
+            }
             for index in 0..machine.cpus.len() {
                 let spawned = std::thread::Builder::new()
                     .name(format!("vcpu{index}"))

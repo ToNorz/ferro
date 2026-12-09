@@ -54,8 +54,8 @@ pub enum Engine {
     /// QEMU, driven by Ferro: Hypervisor.framework acceleration for ARM64 guests, and
     /// emulation for x86_64 guests, which Apple's frameworks can't run at all.
     Qemu,
-    /// Ferro's own VMM (`crates/vmm`) on Hypervisor.framework. ARM64 Linux guests booted
-    /// from a kernel; see [`VmConfig::ferro_vmm_ready`].
+    /// Ferro's own VMM (`crates/vmm`) on Hypervisor.framework. ARM64 Linux guests, booted
+    /// through UEFI or from a kernel; see [`VmConfig::ferro_vmm_ready`].
     Ferro,
 }
 
@@ -183,12 +183,11 @@ impl VmConfig {
         }
     }
 
-    /// Whether Ferro's own VMM can start this VM, or why not. It has no firmware yet, so it
-    /// boots a Linux kernel directly.
+    /// Whether Ferro's own VMM can start this VM, or why not. It boots ARM64 Linux, through
+    /// UEFI firmware, or from a kernel chosen under Boot.
     pub fn ferro_vmm_ready(&self) -> Result<(), &'static str> {
-        match (self.os, self.arch, &self.kernel_boot) {
-            (GuestOs::Linux, Arch::Arm64, Some(_)) => Ok(()),
-            (GuestOs::Linux, Arch::Arm64, None) => Err("choose a Linux kernel under Boot first"),
+        match (self.os, self.arch) {
+            (GuestOs::Linux, Arch::Arm64) => Ok(()),
             _ => Err("it runs ARM64 Linux guests only"),
         }
     }
@@ -226,10 +225,10 @@ mod tests {
     }
 
     #[test]
-    fn ferro_vmm_runs_arm64_linux_from_a_kernel() {
+    fn ferro_vmm_runs_arm64_linux() {
         let mut cfg = VmConfig { engine_choice: Engine::Ferro, ..Default::default() };
         assert_eq!(cfg.engine(), Engine::Ferro);
-        assert!(cfg.ferro_vmm_ready().is_err(), "no kernel yet");
+        assert!(cfg.ferro_vmm_ready().is_ok(), "through UEFI");
         cfg.kernel_boot = Some(LinuxKernelBoot { kernel: "/k/Image".into(), initrd: None, cmdline: String::new() });
         assert!(cfg.ferro_vmm_ready().is_ok());
         assert!(serde_json::to_string(&cfg).unwrap().contains(r#""engine":"ferro""#));
