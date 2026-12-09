@@ -7,8 +7,8 @@ its own commit.
 |---|---|---|
 | M0 | Workspace, crate scaffold and design docs | ✅ Done |
 | M1 | Boot a Linux kernel to a serial console | ✅ Done |
-| M2 | virtio block and entropy devices, power button | ⏳ Next |
-| M3 | A Ferro engine: run VMs from the app | Planned |
+| M2 | virtio block and entropy devices, power button | ✅ Done |
+| M3 | A Ferro engine: run VMs from the app | ⏳ Next |
 | M4 | Networking (virtio-net over user-mode NAT) | Planned |
 | M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | Planned |
 | M6 | Shared folders (virtio-fs) | Planned |
@@ -41,13 +41,17 @@ Everything above the Hypervisor.framework calls is covered by tests that run on 
 platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 `aarch64-apple-darwin` in CI but needs an Apple Silicon Mac to exercise.
 
-## M2: block, entropy, power button
+## M2: block, entropy, power button ✅
 
 - Split virtqueues (with indirect descriptors) and the virtio-mmio transport, version 2.
 - virtio-blk: read, write, flush and device ID, on raw disk images, read-only or not.
 - virtio-rng, fed from the host's entropy.
 - A PL061 GPIO controller wired to a `gpio-keys` power button, so Linux shuts down
-  cleanly when asked.
+  cleanly when asked (`VmHandle::power_button`).
+- `VmSpec` gains `disks` and `entropy`. Disks take virtio slots in order, so the first is
+  `/dev/vda`; the entropy source comes after them.
+- A driver that breaks the virtqueue protocol gets `DEVICE_NEEDS_RESET` for that device;
+  the VMM carries on.
 
 ## M3: a Ferro engine
 

@@ -5,6 +5,8 @@ pub mod gic;
 pub mod irq;
 pub mod pl011;
 pub mod pl031;
+pub mod pl061;
+pub mod virtio;
 
 /// The little-endian value of a 1 to 8 byte register access.
 pub(crate) fn read_le(data: &[u8]) -> u64 {

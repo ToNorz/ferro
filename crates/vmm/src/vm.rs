@@ -16,6 +16,10 @@ use crate::devices::gic::{Gic, GicDistributor, GicRedistributors};
 use crate::devices::irq::IrqLine;
 use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
+use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
+use crate::devices::virtio::block::Block;
+use crate::devices::virtio::rng::Rng;
+use crate::devices::virtio::{MmioTransport, VirtioDevice};
 use crate::hypervisor::{Hypervisor, Kick};
 use crate::layout::{self, spi, spi_intid};
 use crate::memory::GuestMemory;
@@ -135,6 +139,7 @@ pub(crate) struct Machine {
     pub(crate) bus: MmioBus,
     pub(crate) gic: Arc<Gic>,
     pub(crate) uart: Arc<Mutex<Pl011>>,
+    pub(crate) gpio: Arc<Mutex<Pl061>>,
     pub(crate) cpus: Vec<CpuSlot>,
     pub(crate) boot: BootLayout,
     stopping: AtomicBool,
@@ -239,6 +244,22 @@ impl VmHandle {
         self.machine.request_exit(ExitReason::Stopped);
     }
 
+    /// Press the power button. Linux shuts down cleanly in response, and [`Vm::run`]
+    /// returns [`ExitReason::PowerOff`] once it has. A guest that ignores the button keeps
+    /// running: follow up with [`VmHandle::stop`] after a timeout.
+    pub fn power_button(&self) {
+        let gpio = self.machine.gpio.clone();
+        gpio.lock().expect("GPIO lock poisoned").set_input(POWER_BUTTON_PIN, true);
+        // Release it a moment later, as a finger would.
+        let spawned = std::thread::Builder::new().name("power-button".into()).spawn(move || {
+            std::thread::sleep(POWER_BUTTON_PRESS);
+            gpio.lock().expect("GPIO lock poisoned").set_input(POWER_BUTTON_PIN, false);
+        });
+        if let Err(e) = spawned {
+            log::warn!("couldn't start the power button release thread: {e}");
+        }
+    }
+
     /// Type `bytes` on the serial console.
     pub fn console_input(&self, bytes: &[u8]) {
         self.machine.uart.lock().expect("UART lock poisoned").queue_input(bytes);
@@ -249,6 +270,9 @@ impl VmHandle {
         &self.machine
     }
 }
+
+/// How long a power button press lasts.
+const POWER_BUTTON_PRESS: Duration = Duration::from_millis(100);
 
 /// A VM, built and ready to run.
 pub struct Vm<H: Hypervisor> {
@@ -273,6 +297,23 @@ impl<H: Hypervisor> Vm<H> {
         bus.insert(layout::GIC_REDIST_BASE, redist_size, Arc::new(Mutex::new(GicRedistributors(gic.clone()))))?;
         bus.insert(layout::UART_BASE, layout::PRIMECELL_SIZE, uart.clone())?;
         bus.insert(layout::RTC_BASE, layout::PRIMECELL_SIZE, Arc::new(Mutex::new(Pl031::new())))?;
+        let gpio = Arc::new(Mutex::new(Pl061::new(irq(spi::GPIO))));
+        bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
+
+        // virtio devices take slots from 0 up: disks in order, then the entropy source.
+        let mut virtio: Vec<Box<dyn VirtioDevice>> = Vec::new();
+        for (i, disk) in spec.disks.iter().enumerate() {
+            virtio.push(Box::new(Block::open(&disk.path, disk.read_only, &format!("ferro-disk{i}"))?));
+        }
+        if spec.entropy {
+            virtio.push(Box::new(Rng));
+        }
+        let virtio_slots = virtio.len();
+        for (slot, device) in virtio.into_iter().enumerate() {
+            let irq = irq(spi::VIRTIO_MMIO_BASE + slot as u32);
+            let transport = MmioTransport::new(device, memory.clone(), irq);
+            bus.insert(layout::virtio_mmio_base(slot), layout::VIRTIO_MMIO_SIZE, Arc::new(Mutex::new(transport)))?;
+        }
 
         let mut rng_seed = [0; 32];
         entropy::fill(&mut rng_seed)?;
@@ -282,6 +323,7 @@ impl<H: Hypervisor> Vm<H> {
             cmdline: &spec.kernel.cmdline,
             initrd: boot.initrd,
             rng_seed,
+            virtio_slots,
         })?;
         memory.write(boot.dtb, &dtb)?;
 
@@ -291,8 +333,17 @@ impl<H: Hypervisor> Vm<H> {
             })
             .collect();
         hv.map_ram(&memory)?;
-        let machine =
-            Machine { memory, bus, gic, uart, cpus, boot, stopping: AtomicBool::new(false), outcome: Mutex::new(None) };
+        let machine = Machine {
+            memory,
+            bus,
+            gic,
+            uart,
+            gpio,
+            cpus,
+            boot,
+            stopping: AtomicBool::new(false),
+            outcome: Mutex::new(None),
+        };
         Ok(Vm { hv, machine: Arc::new(machine) })
     }
 

@@ -253,3 +253,52 @@ fn boot_gic(gic: &Arc<Gic>, cpus: usize) {
         assert!(gic.sysreg_write(cpu as usize, icc::IGRPEN1_EL1, 1));
     }
 }
+
+#[test]
+fn virtio_devices_take_slots_in_order() {
+    let disk = std::env::temp_dir().join(format!("ferro-vmm-vm-disk-{}", std::process::id()));
+    std::fs::write(&disk, vec![0; 1 << 20]).unwrap();
+    let mut spec = spec(1);
+    spec.disks = vec![crate::DiskSpec { path: disk.clone(), read_only: true }];
+    spec.entropy = true;
+    let hv = MockHypervisor::new(vec![vec![
+        Step::mmio_read(layout::virtio_mmio_base(0) + 8, 4), // DeviceID
+        Step::mmio_read(layout::virtio_mmio_base(1) + 8, 4),
+        Step::mmio_read(layout::virtio_mmio_base(2), 4), // MagicValue of an empty slot
+        system_off(),
+    ]]);
+    let result = Vm::new(hv.clone(), spec).and_then(Vm::run);
+    std::fs::remove_file(&disk).unwrap();
+    assert_eq!(result.unwrap(), ExitReason::PowerOff);
+    let x2: Vec<u64> = writes(&hv, 0).iter().filter(|(r, _)| *r == Reg::X(2)).map(|&(_, v)| v).collect();
+    assert_eq!(x2, vec![0, 2, 4, 0], "block in slot 0, entropy in slot 1, nothing in slot 2");
+}
+
+#[test]
+fn a_missing_disk_image_fails_to_build() {
+    let mut spec = spec(1);
+    spec.disks = vec![crate::DiskSpec { path: "/nonexistent/ferro.img".into(), read_only: false }];
+    let Err(Error::File { path, .. }) = Vm::new(MockHypervisor::default(), spec) else {
+        panic!("expected a file error")
+    };
+    assert_eq!(path, std::path::Path::new("/nonexistent/ferro.img"));
+}
+
+#[test]
+fn the_power_button_is_pressed_then_released() {
+    let vm = Vm::new(MockHypervisor::default(), spec(1)).unwrap();
+    let m = vm.handle().machine().clone();
+    let pin = |m: &Machine| {
+        let mut data = [0; 4];
+        assert!(m.bus.read(layout::GPIO_BASE + 0x3fc, &mut data));
+        data[0] & (1 << crate::devices::pl061::POWER_BUTTON_PIN) != 0
+    };
+    assert!(!pin(&m));
+    vm.handle().power_button();
+    assert!(pin(&m), "pressed");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pin(&m) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!pin(&m), "released");
+}

@@ -5,7 +5,7 @@
 //! and each device's registers and interrupt. The `/chosen` node carries the kernel command
 //! line, the initrd's location and a random seed.
 
-use vm_fdt::FdtWriter;
+use vm_fdt::{FdtWriter, FdtWriterNode};
 
 use super::sysreg::mpidr_affinity;
 use super::timer;
@@ -16,6 +16,7 @@ use crate::layout::{self, spi};
 mod phandle {
     pub const GIC: u32 = 1;
     pub const CLOCK: u32 = 2;
+    pub const GPIO: u32 = 3;
 }
 
 /// Device tree interrupt specifier flags (`#interrupt-cells = 3`: type, number, flags).
@@ -24,6 +25,9 @@ mod irq {
     pub const TYPE_PPI: u32 = 1;
     pub const LEVEL_HIGH: u32 = 4;
 }
+
+/// The Linux input event code of the power button (`KEY_POWER`).
+const KEY_POWER: u32 = 116;
 
 /// The PrimeCell peripherals' bus clock, which their drivers insist on.
 const APB_CLOCK_HZ: u32 = 24_000_000;
@@ -41,6 +45,8 @@ pub struct MachineDescription<'a> {
     pub initrd: Option<(u64, u64)>,
     /// Random bytes for the kernel's entropy pool and address space randomization.
     pub rng_seed: [u8; 32],
+    /// How many virtio-mmio slots are in use, from slot 0 up.
+    pub virtio_slots: usize,
 }
 
 /// Build the device tree blob.
@@ -62,6 +68,11 @@ pub fn build(m: &MachineDescription) -> Result<Vec<u8>> {
     clock(&mut fdt)?;
     primecell(&mut fdt, "pl011", layout::UART_BASE, spi::UART, &["uartclk", "apb_pclk"])?;
     primecell(&mut fdt, "pl031", layout::RTC_BASE, spi::RTC, &["apb_pclk"])?;
+    gpio(&mut fdt)?;
+    power_button(&mut fdt)?;
+    for slot in 0..m.virtio_slots {
+        virtio_mmio(&mut fdt, slot)?;
+    }
 
     fdt.end_node(root)?;
     let blob = fdt.finish()?;
@@ -157,12 +168,52 @@ fn clock(fdt: &mut FdtWriter) -> Result<()> {
 
 /// An Arm PrimeCell peripheral: the PL011, PL031 and PL061 all look alike to the tree.
 fn primecell(fdt: &mut FdtWriter, name: &str, base: u64, spi: u32, clocks: &[&str]) -> Result<()> {
+    let node = begin_primecell(fdt, name, base, spi, clocks)?;
+    Ok(fdt.end_node(node)?)
+}
+
+/// A PrimeCell's node, left open for more properties.
+fn begin_primecell(fdt: &mut FdtWriter, name: &str, base: u64, spi: u32, clocks: &[&str]) -> Result<FdtWriterNode> {
     let node = fdt.begin_node(&format!("{name}@{base:x}"))?;
     fdt.property_string_list("compatible", vec![format!("arm,{name}"), "arm,primecell".into()])?;
     fdt.property_array_u64("reg", &[base, layout::PRIMECELL_SIZE])?;
     fdt.property_array_u32("interrupts", &[irq::TYPE_SPI, spi, irq::LEVEL_HIGH])?;
     fdt.property_array_u32("clocks", &vec![phandle::CLOCK; clocks.len()])?;
     fdt.property_string_list("clock-names", clocks.iter().map(|c| c.to_string()).collect())?;
+    Ok(node)
+}
+
+/// The PL061 GPIO controller.
+fn gpio(fdt: &mut FdtWriter) -> Result<()> {
+    let node = begin_primecell(fdt, "pl061", layout::GPIO_BASE, spi::GPIO, &["apb_pclk"])?;
+    fdt.property_null("gpio-controller")?;
+    fdt.property_u32("#gpio-cells", 2)?;
+    fdt.property_phandle(phandle::GPIO)?;
+    Ok(fdt.end_node(node)?)
+}
+
+/// A power button on the PL061, which Linux's `gpio-keys` driver turns into `KEY_POWER`.
+fn power_button(fdt: &mut FdtWriter) -> Result<()> {
+    let keys = fdt.begin_node("gpio-keys")?;
+    fdt.property_string("compatible", "gpio-keys")?;
+    let key = fdt.begin_node("poweroff")?;
+    fdt.property_string("label", "GPIO Key Poweroff")?;
+    fdt.property_u32("linux,code", KEY_POWER)?;
+    // Active high: pressed while the pin is high.
+    fdt.property_array_u32("gpios", &[phandle::GPIO, crate::devices::pl061::POWER_BUTTON_PIN as u32, 0])?;
+    fdt.end_node(key)?;
+    Ok(fdt.end_node(keys)?)
+}
+
+/// A virtio-mmio transport.
+fn virtio_mmio(fdt: &mut FdtWriter, slot: usize) -> Result<()> {
+    let base = layout::virtio_mmio_base(slot);
+    let node = fdt.begin_node(&format!("virtio_mmio@{base:x}"))?;
+    fdt.property_string("compatible", "virtio,mmio")?;
+    fdt.property_array_u64("reg", &[base, layout::VIRTIO_MMIO_SIZE])?;
+    let spi = spi::VIRTIO_MMIO_BASE + slot as u32;
+    fdt.property_array_u32("interrupts", &[irq::TYPE_SPI, spi, irq::LEVEL_HIGH])?;
+    fdt.property_null("dma-coherent")?;
     Ok(fdt.end_node(node)?)
 }
 
@@ -227,6 +278,7 @@ pub(crate) mod tests {
             cmdline: "console=ttyAMA0",
             initrd: Some((0x4800_0000, 0x4810_0000)),
             rng_seed: [7; 32],
+            virtio_slots: 2,
         }
     }
 
@@ -257,6 +309,17 @@ pub(crate) mod tests {
         assert_eq!(cells(&uart["interrupts"]), [0, spi::UART, 4]);
         assert_eq!(uart["clock-names"], b"uartclk\0apb_pclk\0");
         assert!(tree.contains_key("/pl031@9010000"));
+
+        let gpio = &tree["/pl061@9030000"];
+        assert_eq!(cells(&gpio["interrupts"]), [0, spi::GPIO, 4]);
+        assert!(gpio.contains_key("gpio-controller"));
+        let key = &tree["/gpio-keys/poweroff"];
+        assert_eq!(cells(&key["gpios"]), [phandle::GPIO, 3, 0]);
+        assert_eq!(cells(&key["linux,code"]), [116]);
+
+        let virtio: Vec<&String> = tree.keys().filter(|k| k.starts_with("/virtio_mmio@")).collect();
+        assert_eq!(virtio, ["/virtio_mmio@a000000", "/virtio_mmio@a000200"]);
+        assert_eq!(cells(&tree["/virtio_mmio@a000200"]["interrupts"]), [0, spi::VIRTIO_MMIO_BASE + 1, 4]);
     }
 
     #[test]

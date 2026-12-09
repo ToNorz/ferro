@@ -17,7 +17,7 @@
 //! |---|---|
 //! | [`hypervisor`] | The backend traits, and the Hypervisor.framework backend |
 //! | [`arch`] | ARM64 specifics: exception syndromes, system registers, PSCI, timer, boot, device tree |
-//! | [`devices`] | Device models: the bus, GICv3, PL011 UART, PL031 RTC |
+//! | [`devices`] | Device models: the bus, GICv3, PL011 UART, PL031 RTC, PL061 GPIO, virtio |
 //! | [`layout`] | The guest physical memory map |
 //! | `vm`, `vcpu` | Building the machine and running each vCPU |
 //!
@@ -38,7 +38,7 @@ mod vcpu;
 mod vm;
 
 pub use error::{Error, Result};
-pub use spec::{ConsoleSpec, KernelSpec, MAX_MEMORY_MIB, MIN_MEMORY_MIB, VmSpec};
+pub use spec::{ConsoleSpec, DiskSpec, KernelSpec, MAX_MEMORY_MIB, MIN_MEMORY_MIB, VmSpec};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use vm::run;
 pub use vm::{ExitReason, Vm, VmHandle};

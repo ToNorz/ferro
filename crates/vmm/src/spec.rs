@@ -1,8 +1,9 @@
 //! [`VmSpec`]: what VM to build.
 
 use std::io::Write;
+use std::path::PathBuf;
 
-use crate::layout::{MAX_VCPUS, RAM_BASE};
+use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
 use crate::{Error, Result};
 
 /// The smallest amount of RAM a VM can have.
@@ -19,8 +20,21 @@ pub struct VmSpec {
     pub memory_mib: u64,
     /// The kernel to boot.
     pub kernel: KernelSpec,
+    /// Disks, in the order the guest sees them: the first is `/dev/vda`.
+    pub disks: Vec<DiskSpec>,
     /// Where the serial console's output goes.
     pub console: ConsoleSpec,
+    /// Whether to give the guest a virtio entropy source.
+    pub entropy: bool,
+}
+
+/// A disk backed by a raw image file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskSpec {
+    /// The image file. Its size, rounded down to 512-byte sectors, is the disk's size.
+    pub path: PathBuf,
+    /// Whether the guest is refused writes.
+    pub read_only: bool,
 }
 
 /// A Linux kernel to boot directly.
@@ -69,6 +83,10 @@ impl VmSpec {
                 self.memory_mib
             )));
         }
+        let devices = self.disks.len() + self.entropy as usize;
+        if devices > VIRTIO_MMIO_SLOTS {
+            return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
+        }
         if self.kernel.cmdline.len() >= 4096 {
             return Err(Error::Config("the kernel command line is longer than 4095 bytes".into()));
         }
@@ -86,7 +104,9 @@ pub(crate) mod tests {
             cpus,
             memory_mib: 128,
             kernel: KernelSpec { image: fake_image(0, 1 << 20, 4096), initrd: None, cmdline: "console=ttyAMA0".into() },
+            disks: Vec::new(),
             console: ConsoleSpec::discard(),
+            entropy: false,
         }
     }
 
@@ -103,6 +123,11 @@ pub(crate) mod tests {
         s.memory_mib = 1024;
         s.kernel.cmdline = "x".repeat(5000);
         assert!(s.validate(8).is_err());
+        let mut s = spec(1);
+        s.disks = vec![DiskSpec { path: "disk.img".into(), read_only: false }; 32];
+        assert!(s.validate(8).is_ok());
+        s.entropy = true;
+        assert!(s.validate(8).is_err(), "33 virtio devices");
         assert_eq!(MAX_MEMORY_MIB, 64 * 1024 - 1024);
     }
 }
