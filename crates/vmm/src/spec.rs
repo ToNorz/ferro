@@ -42,6 +42,9 @@ pub struct VmSpec {
     /// With a display: give the guest its keyboard and tablet as USB devices on an XHCI
     /// controller (which firmware and Windows drive) rather than virtio-input.
     pub usb_input: bool,
+    /// ISO images, each a read-only USB DVD drive on the XHCI controller (what Windows
+    /// installs from, having no virtio drivers).
+    pub usb_storage: Vec<PathBuf>,
 }
 
 /// A disk backed by a raw image file.
@@ -85,6 +88,8 @@ pub enum BootDevice {
     Virtio(usize),
     /// An NVMe disk, by index into [`VmSpec::nvme`].
     Nvme(usize),
+    /// A USB DVD drive, by index into [`VmSpec::usb_storage`].
+    UsbDvd(usize),
 }
 
 /// A Linux kernel to boot directly.
@@ -121,6 +126,16 @@ impl std::fmt::Debug for ConsoleSpec {
 }
 
 impl VmSpec {
+    /// How many USB HID devices come before the DVD drives on the XHCI controller's ports.
+    pub(crate) fn usb_hid_count(&self) -> usize {
+        if self.display.is_some() && self.usb_input { 2 } else { 0 }
+    }
+
+    /// Whether the machine has an XHCI controller.
+    pub(crate) fn has_xhci(&self) -> bool {
+        self.usb_hid_count() > 0 || !self.usb_storage.is_empty()
+    }
+
     /// How many virtio-mmio slots the machine uses.
     pub(crate) fn virtio_count(&self) -> usize {
         self.disks.len()
@@ -150,6 +165,7 @@ impl VmSpec {
             && let Some(bad) = fw.boot_order.iter().find(|d| match d {
                 BootDevice::Virtio(i) => *i >= self.disks.len(),
                 BootDevice::Nvme(i) => *i >= self.nvme.len(),
+                BootDevice::UsbDvd(i) => *i >= self.usb_storage.len(),
             })
         {
             return Err(Error::Config(format!("the boot order names {bad:?}, which the VM doesn't have")));
@@ -190,6 +206,7 @@ pub(crate) mod tests {
             display: None,
             filesystems: Vec::new(),
             usb_input: false,
+            usb_storage: Vec::new(),
         }
     }
 

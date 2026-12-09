@@ -63,6 +63,7 @@ let spec = VmSpec {
     display: None,
     filesystems: Vec::new(),
     usb_input: false,
+    usb_storage: Vec::new(),
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -118,6 +119,7 @@ src/
     nvme.rs             NVMe controller
     xhci.rs             XHCI USB host controller
     usb.rs              USB devices: HID keyboard and tablet
+    usb_storage.rs      USB DVD drive (bulk-only mass storage, SCSI)
     virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy
   net/                network backends: user-mode NAT through libslirp
   display.rs          the guest's screen and input events, for the host's window

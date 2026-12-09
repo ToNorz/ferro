@@ -23,6 +23,7 @@ use crate::devices::pl031::Pl031;
 use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
 use crate::devices::ramfb::{self, Ramfb};
 use crate::devices::usb::{Hid, HidInput, HidKind, UsbDevice};
+use crate::devices::usb_storage::UsbCdrom;
 use crate::devices::virtio::block::Block;
 use crate::devices::virtio::fs::Fs;
 use crate::devices::virtio::gpu::Gpu;
@@ -367,6 +368,7 @@ impl<H: Hypervisor> Vm<H> {
     /// Build the VM `spec` describes on hypervisor `hv`.
     pub fn new(hv: H, spec: VmSpec) -> Result<Vm<H>> {
         spec.validate(hv.max_vcpus())?;
+        let (has_xhci, usb_hid_count) = (spec.has_xhci(), spec.usb_hid_count());
         let memory = Arc::new(GuestMemory::new(layout::RAM_BASE, spec.memory_mib << 20)?);
         let mut bus = MmioBus::new();
         let mut ramfb_display = None;
@@ -392,7 +394,12 @@ impl<H: Hypervisor> Vm<H> {
                     .iter()
                     .map(|d| match *d {
                         BootDevice::Virtio(i) => fw_cfg::BootPath::VirtioMmio(layout::virtio_mmio_base(i)),
+                        // NVMe controllers take the first PCI slots, then the XHCI controller,
+                        // whose ports hold the HID devices and then the DVD drives.
                         BootDevice::Nvme(i) => fw_cfg::BootPath::Nvme(i),
+                        BootDevice::UsbDvd(i) => {
+                            fw_cfg::BootPath::UsbStorage { slot: spec.nvme.len(), port: spec.usb_hid_count() + i + 1 }
+                        }
                     })
                     .collect();
                 // No boot order at all rather than an empty one: given an empty one, EDK2
@@ -441,13 +448,24 @@ impl<H: Hypervisor> Vm<H> {
         let pci = Arc::new(Mutex::new(PciBus::default()));
         bus.insert(layout::PCIE_ECAM_BASE, layout::PCIE_ECAM_SIZE, Arc::new(Mutex::new(EcamHost(pci.clone()))))?;
         bus.insert(layout::PCIE_MMIO_BASE, layout::PCIE_MMIO_SIZE, Arc::new(Mutex::new(PciMmioWindow(pci.clone()))))?;
+        for (i, disk) in spec.nvme.iter().enumerate() {
+            let nvme = Nvme::open(&disk.path, disk.read_only, &format!("FERRO{i:04}"), memory.clone())?;
+            let mut pci = pci.lock().expect("PCI lock poisoned");
+            let irq = irq(pci::intx_spi(pci.next_slot()));
+            pci.add(Box::new(nvme), irq);
+        }
         let mut usb_hid = None;
-        if spec.display.is_some() && spec.usb_input {
+        if has_xhci {
             let (kbd, tablet) = (HidInput::default(), HidInput::default());
-            let devices: Vec<Box<dyn UsbDevice>> = vec![
-                Box::new(Hid::new(HidKind::Keyboard, kbd.clone())),
-                Box::new(Hid::new(HidKind::Tablet, tablet.clone())),
-            ];
+            let mut devices: Vec<Box<dyn UsbDevice>> = Vec::new();
+            if usb_hid_count > 0 {
+                devices.push(Box::new(Hid::new(HidKind::Keyboard, kbd.clone())));
+                devices.push(Box::new(Hid::new(HidKind::Tablet, tablet.clone())));
+                usb_hid = Some((kbd.clone(), tablet.clone()));
+            }
+            for iso in &spec.usb_storage {
+                devices.push(Box::new(UsbCdrom::open(iso)?));
+            }
             let xhci = Arc::new(Mutex::new(Xhci::new(devices, memory.clone())));
             for input in [&kbd, &tablet] {
                 // New input: retry the transfers that were waiting for it. Weak, so the
@@ -462,13 +480,6 @@ impl<H: Hypervisor> Vm<H> {
             let mut pci = pci.lock().expect("PCI lock poisoned");
             let irq = irq(pci::intx_spi(pci.next_slot()));
             pci.add(Box::new(SharedXhci(xhci)), irq);
-            usb_hid = Some((kbd, tablet));
-        }
-        for (i, disk) in spec.nvme.iter().enumerate() {
-            let nvme = Nvme::open(&disk.path, disk.read_only, &format!("FERRO{i:04}"), memory.clone())?;
-            let mut pci = pci.lock().expect("PCI lock poisoned");
-            let irq = irq(pci::intx_spi(pci.next_slot()));
-            pci.add(Box::new(nvme), irq);
         }
         let gpio = Arc::new(Mutex::new(Pl061::new(irq(spi::GPIO))));
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;

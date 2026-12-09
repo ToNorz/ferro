@@ -242,6 +242,13 @@ pub enum BootPath {
     VirtioMmio(u64),
     /// An NVMe controller in this PCI slot of bus 0, namespace 1.
     Nvme(usize),
+    /// A USB storage device on this (1-based) port of the XHCI controller in this PCI slot.
+    UsbStorage {
+        /// The controller's PCI slot.
+        slot: usize,
+        /// The device's port, counted from 1.
+        port: usize,
+    },
 }
 
 /// The `bootorder` file: one OpenFirmware path per line, as QEMU writes them and EDK2's
@@ -254,6 +261,9 @@ pub fn boot_order(paths: &[BootPath]) -> Vec<u8> {
         .map(|p| match p {
             BootPath::VirtioMmio(base) => format!("/virtio-mmio@{base:016x}/disk@0,0\n"),
             BootPath::Nvme(slot) => format!("/pci@i0cf8/pci8086,5845@{slot:x}/namespace@1,0\n"),
+            BootPath::UsbStorage { slot, port } => {
+                format!("/pci@i0cf8/usb@{slot:x}/storage@{port:x}/channel@0/disk@0,0\n")
+            }
         })
         .collect::<String>()
         .into_bytes();

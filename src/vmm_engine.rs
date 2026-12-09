@@ -267,6 +267,12 @@ impl Boot {
         if wants_nvme(cfg) && !disks.is_empty() {
             nvme.push(disks.remove(0));
         }
+        // Installer ISOs as USB DVD drives, for guests without virtio drivers.
+        let mut usb_storage = Vec::new();
+        if wants_usb_iso(cfg) {
+            let first_iso = if nvme.is_empty() { 1 } else { 0 };
+            usb_storage = disks.split_off(first_iso.min(disks.len())).into_iter().map(|d| d.path).collect();
+        }
         let boot = match &self.media {
             Media::Kernel { image, initrd, cmdline } => ferro_vmm::Boot::Kernel(KernelSpec {
                 image: image.clone(),
@@ -276,7 +282,7 @@ impl Boot {
             Media::Firmware { code, vars, installer } => ferro_vmm::Boot::Firmware(ferro_vmm::FirmwareSpec {
                 code: code.clone(),
                 vars: vars.clone(),
-                boot_order: boot_order(*installer, nvme.is_empty()),
+                boot_order: boot_order(*installer, nvme.is_empty(), !usb_storage.is_empty()),
                 acpi: wants_acpi(cfg),
             }),
         };
@@ -294,19 +300,27 @@ impl Boot {
             // Firmware drives USB keyboards (not virtio ones), so firmware-booted VMs get
             // USB input: the boot menus take keys, and Linux and Windows drive it too.
             usb_input: matches!(self.media, Media::Firmware { .. }),
+            usb_storage,
         }
     }
 }
 
 /// The firmware's boot order: the installer ISO first while one is attached (a virtio disk,
 /// after the system disk if that's virtio too), then the system disk.
-fn boot_order(installer: bool, system_virtio: bool) -> Vec<BootDevice> {
+fn boot_order(installer: bool, system_virtio: bool, installer_usb: bool) -> Vec<BootDevice> {
     let system = if system_virtio { BootDevice::Virtio(0) } else { BootDevice::Nvme(0) };
-    match (installer, system_virtio) {
-        (true, true) => vec![BootDevice::Virtio(1), system],
-        (true, false) => vec![BootDevice::Virtio(0), system],
-        (false, _) => vec![system],
-    }
+    let iso = match (installer_usb, system_virtio) {
+        (true, _) => BootDevice::UsbDvd(0),
+        (false, true) => BootDevice::Virtio(1),
+        (false, false) => BootDevice::Virtio(0),
+    };
+    if installer { vec![iso, system] } else { vec![system] }
+}
+
+/// Whether installer ISOs are USB DVD drives rather than virtio disks: for Windows, which
+/// has no virtio drivers, or for any guest with `FERRO_VMM_USB_ISO=1`.
+fn wants_usb_iso(cfg: &VmConfig) -> bool {
+    cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_USB_ISO").is_some_and(|v| v == "1")
 }
 
 /// Whether to describe the machine with ACPI tables rather than a device tree: for

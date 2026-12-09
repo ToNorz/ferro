@@ -78,6 +78,7 @@ fn main() -> ferro_vmm::Result<()> {
         display: Some(screen.clone()),
         filesystems: Vec::new(),
         usb_input: firmware.is_some() && std::env::var_os("FERRO_SMOKE_NO_USB").is_none(),
+        usb_storage: Vec::new(),
     };
     let vm = ferro_vmm::Vm::new(ferro_vmm::hypervisor::hvf::Hvf::new()?, spec)?;
     let handle = vm.handle();

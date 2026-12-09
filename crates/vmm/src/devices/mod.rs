@@ -12,6 +12,7 @@ pub mod pl031;
 pub mod pl061;
 pub mod ramfb;
 pub mod usb;
+pub mod usb_storage;
 pub mod virtio;
 pub mod xhci;
 

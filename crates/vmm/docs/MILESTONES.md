@@ -192,7 +192,13 @@ Done in stages, each tested before the next:
   USB keyboards. Tested: EDK2 enumerates both and takes typing in its Shell, and Linux takes
   typing on its console. Quirk found: with a display and no `bootorder`, EDK2 waits at its
   logo; the engine always gives one.
-- 9c, USB storage: mass storage (bulk-only transport, SCSI) for the installer ISO.
+- **9c, USB storage ✅**: `devices::usb_storage` is a read-only USB DVD drive: mass
+  storage with the bulk-only transport, SCSI/MMC with 2048-byte sectors (inquiry,
+  capacity, reads served from the image as the host takes them, TOC, configuration and
+  event status, sense). `VmSpec::usb_storage` attaches ISOs that way, and
+  `BootDevice::UsbDvd` boots them (EDK2's `usb@…/storage@…` path). The Ferro engine does
+  for Windows guests, or with `FERRO_VMM_USB_ISO=1`. Tested: EDK2 boots the Alpine ISO
+  from it, and Linux finds it as `/dev/sr0` and runs the live system from it.
 - 9d, Windows: interrupt delivery as Windows wants it (MSI, likely through a GIC ITS), and
   whatever the installer turns up. TPM 2.0 and Secure Boot last: Ferro's setup disk
   already gets the Windows 11 installer past those checks.
