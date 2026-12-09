@@ -216,8 +216,10 @@ fn state_name(state: VZVirtualMachineState) -> &'static str {
 }
 
 pub fn run(bundle: Bundle, opts: RunOptions) -> Result<()> {
-    if bundle.config.engine() == Engine::Qemu {
-        return crate::qemu::run(bundle, opts.headless, opts.fresh, opts.iso);
+    match bundle.config.engine() {
+        Engine::Qemu => return crate::qemu::run(bundle, opts.headless, opts.fresh, opts.iso),
+        Engine::Ferro => return crate::vmm_engine::run(bundle, opts.headless, opts.fresh, opts.iso),
+        Engine::Apple => {}
     }
     let mtm = MainThreadMarker::new().expect("VMs must be run from the main thread");
     if !unsafe { VZVirtualMachine::isSupported() } {

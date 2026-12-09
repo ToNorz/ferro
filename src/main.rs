@@ -22,6 +22,7 @@ mod qemu;
 mod runner;
 mod update;
 mod util;
+mod vmm_engine;
 mod windows;
 mod wine;
 mod wine_install;

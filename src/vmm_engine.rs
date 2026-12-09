@@ -1,0 +1,284 @@
+//! The Ferro engine: runs a VM on Ferro's own VMM (`crates/vmm`) in this process.
+//!
+//! Same process model as the other engines: `ferro --run` holds the bundle's run lock for
+//! as long as the VM runs, and other processes control it with signals:
+//!
+//! - SIGTERM / SIGINT press the power button, so Linux shuts down cleanly. A second one
+//!   forces the VM off.
+//! - SIGUSR2 forces it off.
+//! - SIGUSR1 (suspend) isn't supported yet, and says so.
+//!
+//! When the guest restarts, the VM is rebuilt and booted again in the same process.
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, bail};
+use ferro_vmm::{ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
+
+use crate::bundle::Bundle;
+use crate::config::{NetworkMode, VmConfig};
+
+/// The serial console the guest gets. Added to the command line if it isn't there.
+const CONSOLE_ARG: &str = "console=ttyAMA0";
+/// The command line when none is configured: the first partition of the system disk.
+const DEFAULT_CMDLINE: &str = "root=/dev/vda1 rw";
+
+fn status(msg: &str) {
+    eprintln!("\x1b[2m[ferro]\x1b[0m {msg}");
+}
+
+/// The kernel command line for `cfg`: the configured one (or a default), with the serial
+/// console added so boot messages reach the console log.
+pub fn cmdline(configured: &str) -> String {
+    let base = if configured.trim().is_empty() { DEFAULT_CMDLINE } else { configured.trim() };
+    if base.split_whitespace().any(|arg| arg == CONSOLE_ARG) {
+        base.to_string()
+    } else {
+        format!("{base} {CONSOLE_ARG}")
+    }
+}
+
+/// The disks to attach: the system disk, then any installer or driver ISOs, read-only.
+fn disks(bundle: &Bundle, iso: Option<&PathBuf>) -> Result<Vec<DiskSpec>> {
+    let disk = bundle.disk_path();
+    if !disk.exists() {
+        bail!("disk image {} is missing", disk.display());
+    }
+    let mut disks = vec![DiskSpec { path: disk, read_only: false }];
+    for (path, read_only) in bundle.removable_media(iso)? {
+        disks.push(DiskSpec { path, read_only });
+    }
+    Ok(disks)
+}
+
+/// What the signal thread shares with the run loop.
+#[derive(Default)]
+struct Control {
+    /// The VM that's running now. Rebuilt on every reset.
+    handle: Mutex<Option<VmHandle>>,
+    shutdown_requested: AtomicBool,
+    /// Set by a force stop, so a reset racing with it doesn't boot the VM again.
+    stopping: AtomicBool,
+}
+
+impl Control {
+    fn with_handle(&self, f: impl FnOnce(&VmHandle)) {
+        if let Some(handle) = &*self.handle.lock().expect("VM handle lock poisoned") {
+            f(handle);
+        }
+    }
+
+    fn shutdown(&self) {
+        if self.shutdown_requested.swap(true, Ordering::SeqCst) {
+            return self.force_stop();
+        }
+        status("pressing the power button (repeat to force off)");
+        self.with_handle(VmHandle::power_button);
+    }
+
+    fn force_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        status("forcing VM off");
+        self.with_handle(VmHandle::stop);
+    }
+}
+
+fn start_signal_thread(control: Arc<Control>) -> Result<()> {
+    use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
+    let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGUSR1, SIGUSR2])?;
+    std::thread::Builder::new().name("signals".into()).spawn(move || {
+        for sig in signals.forever() {
+            match sig {
+                SIGINT | SIGTERM => control.shutdown(),
+                SIGUSR2 => control.force_stop(),
+                SIGUSR1 => status("the Ferro engine can't suspend VMs yet; shut it down instead"),
+                _ => {}
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Forward the terminal to the serial console, for `--headless`.
+fn start_stdin_thread(control: Arc<Control>) -> Result<()> {
+    std::thread::Builder::new().name("console-input".into()).spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0; 256];
+        while let Ok(n @ 1..) = stdin.read(&mut buf) {
+            control.with_handle(|h| h.console_input(&buf[..n]));
+        }
+    })?;
+    Ok(())
+}
+
+/// Where the serial console goes: the terminal when headless, else `console.log`.
+fn console(bundle: &Bundle, headless: bool) -> Result<ConsoleSpec> {
+    if headless {
+        return Ok(ConsoleSpec::new(std::io::stdout()));
+    }
+    let path = bundle.console_log_path();
+    let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+    Ok(ConsoleSpec::new(LineFlushed(file)))
+}
+
+/// Flushes after every write, so the console log is current while the VM runs.
+struct LineFlushed<W: Write>(W);
+
+impl<W: Write> Write for LineFlushed<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.0.write(buf)?;
+        self.0.flush()?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Everything about the VM that doesn't change between boots.
+struct Boot {
+    kernel: Vec<u8>,
+    initrd: Option<Vec<u8>>,
+    cmdline: String,
+    disks: Vec<DiskSpec>,
+}
+
+impl Boot {
+    fn load(bundle: &Bundle, iso: Option<&PathBuf>) -> Result<Boot> {
+        let cfg = &bundle.config;
+        if let Err(why) = cfg.ferro_vmm_ready() {
+            bail!("the Ferro engine can't run {}: {why}", cfg.name);
+        }
+        let kb = cfg.kernel_boot.as_ref().expect("checked by ferro_vmm_ready");
+        let kernel_path = crate::kernel::prepare(&kb.kernel, &bundle.path.join("kernel.unpacked"))?;
+        let kernel = fs::read(&kernel_path).with_context(|| format!("reading {}", kernel_path.display()))?;
+        let initrd = match &kb.initrd {
+            Some(path) => Some(fs::read(path).with_context(|| format!("reading initrd {}", path.display()))?),
+            None => None,
+        };
+        Ok(Boot { kernel, initrd, cmdline: cmdline(&kb.cmdline), disks: disks(bundle, iso)? })
+    }
+
+    fn spec(&self, cfg: &VmConfig, console: ConsoleSpec) -> VmSpec {
+        VmSpec {
+            cpus: cfg.cpus,
+            memory_mib: cfg.memory_mib,
+            kernel: KernelSpec {
+                image: self.kernel.clone(),
+                initrd: self.initrd.clone(),
+                cmdline: self.cmdline.clone(),
+            },
+            disks: self.disks.clone(),
+            console,
+            entropy: true,
+        }
+    }
+}
+
+/// Run a VM on Ferro's VMM in this process until it powers off. Called by `runner::run`.
+pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) -> Result<()> {
+    let lock = bundle.lock()?;
+    let cfg = &bundle.config;
+    if bundle.has_saved_state() {
+        if !fresh {
+            bail!("{} has a saved state from another engine; resume it there, or discard it first", cfg.name);
+        }
+        let _ = fs::remove_file(bundle.saved_state_path());
+    }
+    let boot = Boot::load(&bundle, iso.as_ref())?;
+    if cfg.network == NetworkMode::Nat {
+        status("the Ferro engine has no networking yet; the guest boots without a network");
+    }
+    if !cfg.shared_folders.is_empty() {
+        status("the Ferro engine can't share folders yet; they're skipped");
+    }
+
+    log::set_logger(&LOGGER).map(|()| log::set_max_level(log_level())).ok();
+    let control = Arc::new(Control::default());
+    start_signal_thread(control.clone())?;
+    if headless {
+        start_stdin_thread(control.clone())?;
+    }
+
+    loop {
+        status(&format!(
+            "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, `{}`",
+            cfg.name, cfg.cpus, cfg.memory_mib, boot.cmdline
+        ));
+        match boot_once(boot.spec(cfg, console(&bundle, headless)?), &control)? {
+            ExitReason::Reset if !control.stopping.load(Ordering::SeqCst) => {
+                status("the guest restarted");
+                control.shutdown_requested.store(false, Ordering::SeqCst);
+            }
+            ExitReason::Reset | ExitReason::Stopped => {
+                status("VM stopped");
+                break;
+            }
+            ExitReason::PowerOff => {
+                status("the guest powered off");
+                break;
+            }
+        }
+    }
+    drop(lock);
+    Ok(())
+}
+
+/// Build the VM and run it until it powers off, resets or is stopped. The
+/// Hypervisor.framework VM is destroyed on return, so a reset can create a fresh one.
+#[cfg(target_arch = "aarch64")]
+fn boot_once(spec: VmSpec, control: &Control) -> Result<ExitReason> {
+    let hv = ferro_vmm::hypervisor::hvf::Hvf::new().context("starting Hypervisor.framework")?;
+    let vm = ferro_vmm::Vm::new(hv, spec).context("building the VM")?;
+    *control.handle.lock().expect("VM handle lock poisoned") = Some(vm.handle());
+    let exit = vm.run();
+    *control.handle.lock().expect("VM handle lock poisoned") = None;
+    exit.context("the VM stopped with an error")
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn boot_once(_spec: VmSpec, _control: &Control) -> Result<ExitReason> {
+    bail!("the Ferro engine needs an Apple Silicon Mac")
+}
+
+/// `FERRO_VMM_LOG=debug` (or `trace`, `warn`, …) shows more or less of what the VMM does.
+fn log_level() -> log::LevelFilter {
+    std::env::var("FERRO_VMM_LOG").ok().and_then(|l| l.parse().ok()).unwrap_or(log::LevelFilter::Info)
+}
+
+/// Sends the VMM's log to standard error, which `ferro --run` sends to the VM's run log.
+struct StderrLogger;
+
+static LOGGER: StderrLogger = StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("\x1b[2m[vmm]\x1b[0m {}: {}", record.level().as_str().to_lowercase(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_gets_the_serial_console() {
+        assert_eq!(cmdline(""), "root=/dev/vda1 rw console=ttyAMA0");
+        assert_eq!(cmdline("root=/dev/vda2 quiet"), "root=/dev/vda2 quiet console=ttyAMA0");
+        assert_eq!(cmdline(" console=ttyAMA0 root=/dev/vda "), "console=ttyAMA0 root=/dev/vda");
+        assert_eq!(cmdline("console=hvc0"), "console=hvc0 console=ttyAMA0", "an Apple-engine console is kept");
+    }
+}

@@ -54,6 +54,9 @@ pub enum Engine {
     /// QEMU, driven by Ferro: Hypervisor.framework acceleration for ARM64 guests, and
     /// emulation for x86_64 guests, which Apple's frameworks can't run at all.
     Qemu,
+    /// Ferro's own VMM (`crates/vmm`) on Hypervisor.framework. ARM64 Linux guests booted
+    /// from a kernel; see [`VmConfig::ferro_vmm_ready`].
+    Ferro,
 }
 
 impl std::fmt::Display for Engine {
@@ -61,6 +64,7 @@ impl std::fmt::Display for Engine {
         f.write_str(match self {
             Engine::Apple => "Apple Virtualization",
             Engine::Qemu => "QEMU",
+            Engine::Ferro => "Ferro VMM",
         })
     }
 }
@@ -168,12 +172,24 @@ impl Default for VmConfig {
 
 impl VmConfig {
     /// The engine that runs this VM. Apple's frameworks only run ARM64 guests, so x86_64
-    /// guests always use QEMU, and macOS guests always use Apple's.
+    /// guests always use QEMU, and macOS guests always use Apple's. Ferro's own VMM runs
+    /// only Linux so far; Windows VMs that ask for it get Apple's.
     pub fn engine(&self) -> Engine {
-        match (self.os, self.arch) {
-            (GuestOs::Macos, _) => Engine::Apple,
-            (_, Arch::X86_64) => Engine::Qemu,
-            _ => self.engine_choice,
+        match (self.os, self.arch, self.engine_choice) {
+            (GuestOs::Macos, _, _) => Engine::Apple,
+            (_, Arch::X86_64, _) => Engine::Qemu,
+            (GuestOs::Windows, _, Engine::Ferro) => Engine::Apple,
+            (_, _, choice) => choice,
+        }
+    }
+
+    /// Whether Ferro's own VMM can start this VM, or why not. It has no firmware yet, so it
+    /// boots a Linux kernel directly.
+    pub fn ferro_vmm_ready(&self) -> Result<(), &'static str> {
+        match (self.os, self.arch, &self.kernel_boot) {
+            (GuestOs::Linux, Arch::Arm64, Some(_)) => Ok(()),
+            (GuestOs::Linux, Arch::Arm64, None) => Err("choose a Linux kernel under Boot first"),
+            _ => Err("it runs ARM64 Linux guests only"),
         }
     }
 
@@ -207,5 +223,21 @@ mod tests {
         assert_eq!(mac.engine(), Engine::Apple);
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains(r#""arch":"x86_64""#) && json.contains(r#""engine":"apple""#));
+    }
+
+    #[test]
+    fn ferro_vmm_runs_arm64_linux_from_a_kernel() {
+        let mut cfg = VmConfig { engine_choice: Engine::Ferro, ..Default::default() };
+        assert_eq!(cfg.engine(), Engine::Ferro);
+        assert!(cfg.ferro_vmm_ready().is_err(), "no kernel yet");
+        cfg.kernel_boot = Some(LinuxKernelBoot { kernel: "/k/Image".into(), initrd: None, cmdline: String::new() });
+        assert!(cfg.ferro_vmm_ready().is_ok());
+        assert!(serde_json::to_string(&cfg).unwrap().contains(r#""engine":"ferro""#));
+
+        let windows = VmConfig { os: GuestOs::Windows, engine_choice: Engine::Ferro, ..Default::default() };
+        assert_eq!(windows.engine(), Engine::Apple);
+        let x86 = VmConfig { arch: Arch::X86_64, ..cfg.clone() };
+        assert_eq!(x86.engine(), Engine::Qemu);
+        assert!(x86.ferro_vmm_ready().is_err());
     }
 }

@@ -8,6 +8,22 @@ out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- **The Ferro engine (early).** Ferro now has a virtual machine monitor of its own, written
+  in Rust on Hypervisor.framework (`crates/vmm`, the `ferro-vmm` crate): a userspace GICv3,
+  the virtual timer, PSCI, a PL011 serial console, a PL031 clock, virtio block and entropy
+  devices and a power button, described to the guest with a device tree. Pick **Ferro**
+  under *Boot ▸ Engine* for an ARM64 Linux VM and choose a kernel to boot. No network,
+  display, shared folders or suspend yet.
+- Linux VMs can choose a kernel and initrd to boot directly under *Boot*, on any engine.
+
+### Changed
+
+- Ferro.app is signed with the `com.apple.security.hypervisor` entitlement as well, which
+  the Ferro engine needs.
+- Ferro is now a Cargo workspace: the app, and `crates/vmm`.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

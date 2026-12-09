@@ -1,5 +1,7 @@
 //! The page for one VM: controls, status, and settings.
 
+use std::path::PathBuf;
+
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
@@ -9,7 +11,7 @@ use gpui_kit::*;
 
 use super::widgets::{icon_tile, page, section, setting_row, status_pill, stepper};
 use super::{FerroApp, VmRow};
-use crate::config::{Arch, Engine, GuestOs, NetworkMode};
+use crate::config::{Arch, Engine, GuestOs, NetworkMode, VmConfig};
 use crate::machine::{self, LINUX_SHARE_TAG, ROSETTA_TAG};
 use crate::manager::{self, DISPLAY_PRESETS, Status};
 use crate::runner::ControlSignal;
@@ -52,6 +54,7 @@ impl FerroApp {
             (GuestOs::Macos, _, _) => String::new(),
             (_, _, true) => format!(" · {} emulated", c.arch),
             (_, Engine::Qemu, false) => format!(" · {} on QEMU", c.arch),
+            (_, Engine::Ferro, false) => " · Ferro VMM".to_string(),
             (_, Engine::Apple, false) => String::new(),
         };
         let subtitle = format!(
@@ -98,7 +101,11 @@ impl FerroApp {
                         .on_click(cx.listener(move |this, _, _, cx| this.control(&a, ControlSignal::Shutdown, cx)))
                         .into_any_element(),
                 );
-                let can_suspend = vm.config.engine() == Engine::Apple || crate::qemu::can_suspend(&vm.config);
+                let can_suspend = match vm.config.engine() {
+                    Engine::Apple => true,
+                    Engine::Qemu => crate::qemu::can_suspend(&vm.config),
+                    Engine::Ferro => false,
+                };
                 primary.push(
                     Button::new("suspend")
                         .disabled(!can_suspend)
@@ -295,11 +302,111 @@ impl FerroApp {
         if c.os == GuestOs::Windows || c.driver_iso.is_some() {
             rows.push(self.driver_iso_row(vm, cx).into_any_element());
         }
-        if let Some(k) = c.kernel_boot.as_ref().filter(|_| c.os == GuestOs::Linux) {
-            rows.push(setting_row("Kernel boot", Some(format!("{} {}", k.kernel.display(), k.cmdline)), div(), cx));
+        if c.os == GuestOs::Linux {
+            rows.extend(self.kernel_rows(vm, cx));
         }
         rows.push(self.engine_row(vm, cx).into_any_element());
         section("Boot", rows, cx)
+    }
+
+    /// Linux: boot a kernel (and initrd) directly instead of through EFI. The Ferro engine
+    /// needs this, having no firmware yet.
+    fn kernel_rows(&self, vm: &VmRow, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = &vm.config;
+        let file_name =
+            |p: &std::path::Path| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let picker = |id: &'static str,
+                      set: bool,
+                      prompt: &'static str,
+                      f: fn(&mut VmConfig, PathBuf),
+                      cx: &mut Context<Self>| {
+            let name = vm.name.clone();
+            Button::new(id).small().label(if set { "Change…" } else { "Choose…" }).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let name = name.clone();
+                    this.pick_path(false, prompt, cx, move |this, path, cx| this.edit(&name, |c| f(c, path), cx));
+                },
+            ))
+        };
+        let remover = |id: &'static str, f: fn(&mut VmConfig), cx: &mut Context<Self>| {
+            let name = vm.name.clone();
+            Button::new(id)
+                .small()
+                .ghost()
+                .label("Remove")
+                .on_click(cx.listener(move |this, _, _, cx| this.edit(&name, f, cx)))
+        };
+
+        let Some(k) = &c.kernel_boot else {
+            let hint = if c.engine_choice == Engine::Ferro {
+                "None. The Ferro engine boots a kernel directly: choose an ARM64 Linux kernel (vmlinuz or Image)"
+            } else {
+                "None: boots from the disk or installer with EFI. Optional: an ARM64 Linux kernel to boot directly"
+            };
+            let set = |c: &mut VmConfig, kernel: PathBuf| {
+                c.kernel_boot = Some(crate::config::LinuxKernelBoot { kernel, initrd: None, cmdline: String::new() })
+            };
+            return vec![
+                setting_row("Kernel", Some(hint.into()), picker("choose-kernel", false, "Boot", set, cx), cx)
+                    .into_any_element(),
+            ];
+        };
+        let cmdline = if c.engine() == Engine::Ferro {
+            crate::vmm_engine::cmdline(&k.cmdline)
+        } else if k.cmdline.is_empty() {
+            "default command line".to_string()
+        } else {
+            k.cmdline.clone()
+        };
+        let kernel_controls = h_flex()
+            .gap_2()
+            .child(picker(
+                "choose-kernel",
+                true,
+                "Boot",
+                |c, kernel| {
+                    if let Some(k) = c.kernel_boot.as_mut() {
+                        k.kernel = kernel
+                    }
+                },
+                cx,
+            ))
+            .child(remover("remove-kernel", |c| c.kernel_boot = None, cx));
+        let initrd_controls = h_flex()
+            .gap_2()
+            .child(picker(
+                "choose-initrd",
+                k.initrd.is_some(),
+                "Use",
+                |c, initrd| {
+                    if let Some(k) = c.kernel_boot.as_mut() {
+                        k.initrd = Some(initrd)
+                    }
+                },
+                cx,
+            ))
+            .when(k.initrd.is_some(), |d| {
+                d.child(remover(
+                    "remove-initrd",
+                    |c| {
+                        if let Some(k) = c.kernel_boot.as_mut() {
+                            k.initrd = None
+                        }
+                    },
+                    cx,
+                ))
+            });
+        vec![
+            setting_row("Kernel", Some(format!("{} · {cmdline}", file_name(&k.kernel))), kernel_controls, cx)
+                .into_any_element(),
+            setting_row(
+                "Initial ramdisk",
+                Some(k.initrd.as_deref().map_or("None".to_string(), file_name)),
+                initrd_controls,
+                cx,
+            )
+            .into_any_element(),
+        ]
     }
 
     fn network_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -448,6 +555,7 @@ impl FerroApp {
             .collect();
         let name = vm.name.clone();
         let hint = match (c.os, c.engine()) {
+            (_, Engine::Ferro) => "Not available on the Ferro engine yet".to_string(),
             (GuestOs::Linux, Engine::Qemu) => {
                 "Shared over 9p. In the guest: sudo mount -t 9p -o trans=virtio <folder name> /mnt".to_string()
             }
@@ -626,6 +734,13 @@ impl FerroApp {
             }
             (Arch::Arm64, Engine::Apple) => "Apple's Virtualization framework".to_string(),
             (Arch::Arm64, Engine::Qemu) => "QEMU, accelerated by Hypervisor.framework".to_string(),
+            (Arch::Arm64, Engine::Ferro) => match c.ferro_vmm_ready() {
+                Ok(()) => {
+                    "Ferro's own VMM on Hypervisor.framework. Early: serial console, disks, no network or display yet"
+                        .to_string()
+                }
+                Err(why) => format!("Ferro's own VMM on Hypervisor.framework · {why}"),
+            },
         };
         if engine == Engine::Qemu
             && let Err(why) = manager::qemu_status(c.arch)
@@ -651,6 +766,7 @@ impl FerroApp {
                 .gap_1()
                 .child(pick("engine-apple", "Apple", Engine::Apple, cx))
                 .child(pick("engine-qemu", "QEMU", Engine::Qemu, cx))
+                .when(c.os == GuestOs::Linux, |d| d.child(pick("engine-ferro", "Ferro", Engine::Ferro, cx)))
                 .into_any_element()
         } else {
             div().into_any_element()

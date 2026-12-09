@@ -157,8 +157,16 @@ pub fn start(name: &str, opts: StartOptions) -> Result<Child> {
         Status::Incomplete => bail!("macOS installation into {name} never finished; delete it and create it again"),
         _ => {}
     }
-    if bundle.config.engine() == Engine::Qemu {
-        crate::qemu::find(bundle.config.arch)?;
+    match bundle.config.engine() {
+        Engine::Qemu => {
+            crate::qemu::find(bundle.config.arch)?;
+        }
+        Engine::Ferro => {
+            if let Err(why) = bundle.config.ferro_vmm_ready() {
+                bail!("the Ferro engine can't run {name}: {why}");
+            }
+        }
+        Engine::Apple => {}
     }
     // Bundles made by older versions were world-readable.
     bundle.make_private()?;

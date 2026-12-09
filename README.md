@@ -251,6 +251,23 @@ off at once.
 - Suspend saves the machine to the bundle. Windows on ARM under QEMU can't be suspended:
   its NVMe disk controller can't be saved.
 
+### The Ferro engine (early)
+
+Ferro also has a virtual machine monitor of its own, written in Rust on Hypervisor.framework
+([`crates/vmm`](crates/vmm/README.md)). Pick **Ferro** under *Boot ▸ Engine* for an ARM64
+Linux VM, then choose a kernel (`vmlinuz` or `Image`) and, usually, its initrd under *Boot*.
+It's early, and it's a separate engine, so the Apple and QEMU engines work as before.
+
+- It has no firmware yet, so it boots the kernel directly. The command line defaults to
+  `root=/dev/vda1 rw` (set `kernel_boot.cmdline` in the VM's `config.json` to change it),
+  and `console=ttyAMA0` is always added.
+- The VM gets a serial console (in `console.log`, or the terminal with
+  `ferro --run <name> --headless`), its disk as `/dev/vda`, installer ISOs read-only after
+  it, an entropy source and a power button, which **Shut Down** presses.
+- No network, display, shared folders or suspend yet. See the
+  [milestones](crates/vmm/docs/MILESTONES.md) for when they arrive.
+- `FERRO_VMM_LOG=debug` makes the VM's run log say more about what the VMM is doing.
+
 ### Snapshots
 
 On the VM page, **Take Snapshot** saves the VM's disk, firmware and settings. A snapshot of a
@@ -311,8 +328,9 @@ See [SECURITY.md](SECURITY.md) for the full security model and how to report a v
 ## Under the hood
 
 Ferro's interface is built with **[GPUI](https://www.gpui.rs)**, Zed's GPU-accelerated UI
-framework. VMs run on **Virtualization.framework**, or on **QEMU** with
-Hypervisor.framework acceleration for ARM64 and full emulation for x86_64. Windows
+framework. VMs run on **Virtualization.framework**, on **QEMU** with
+Hypervisor.framework acceleration for ARM64 and full emulation for x86_64, or on Ferro's own
+VMM (`crates/vmm`), which builds the machine itself on Hypervisor.framework. Windows
 programs run on **Wine**, without a VM.
 
 ```
@@ -331,6 +349,7 @@ src/
   macos.rs      macOS guests: restore image download, platform setup, installer, progress protocol
   windows.rs    Windows guests: the setup disk that gets Windows 11 past its TPM checks
   qemu.rs       The QEMU engine: finds QEMU, builds its command line, controls it over QMP
+  vmm_engine.rs The Ferro engine: runs a VM on crates/vmm, turns signals into power button presses
   wine.rs       The Wine engine: finds Wine, sets up a bottle's environment, runs and stops programs
   wine_install.rs  Ferro's own Wine: downloads, verifies and unpacks WineHQ's macOS build
   bottle.rs     Bottles on disk: settings, Wine prefix, Start menu programs, run lock
@@ -356,7 +375,8 @@ to do that work:
 Each VM process holds an exclusive `flock` on its bundle, so a VM can't be started twice
 and corrupt its disk. The app controls running VMs with signals: SIGTERM asks the guest to
 shut down, SIGUSR1 suspends it, and SIGUSR2 forces it off. For QEMU VMs, `ferro --run` starts
-QEMU as its child and turns these signals into QMP commands over a private Unix socket.
+QEMU as its child and turns these signals into QMP commands over a private Unix socket. On
+the Ferro engine the VM runs inside `ferro --run` itself, and SIGTERM presses its power button.
 
 Bottles work the same way. The first `ferro --run-exe` in a bottle holds its lock and stays
 until every Windows program in it has exited (`wineserver -w`), so a launcher that starts a

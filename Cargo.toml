@@ -33,6 +33,9 @@ anyhow = "1"
 libc = "0.2"
 flate2 = "1"
 signal-hook = "0.4"
+log = "0.4"
+# Ferro's own VMM, on Hypervisor.framework (the "Ferro" engine).
+ferro-vmm = { path = "crates/vmm" }
 # GPUI (Zed's UI framework) + the gpui-component widget library, via gpui-kit.
 # Pinned to 0.11 / gpui-pre 0.3.14: 0.12 needs a newer rustc than Homebrew's 1.99.
 gpui-kit = "=0.11.0"

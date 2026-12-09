@@ -8,8 +8,8 @@ its own commit.
 | M0 | Workspace, crate scaffold and design docs | ✅ Done |
 | M1 | Boot a Linux kernel to a serial console | ✅ Done |
 | M2 | virtio block and entropy devices, power button | ✅ Done |
-| M3 | A Ferro engine: run VMs from the app | ⏳ Next |
-| M4 | Networking (virtio-net over user-mode NAT) | Planned |
+| M3 | A Ferro engine: run VMs from the app | ✅ Done |
+| M4 | Networking (virtio-net over user-mode NAT) | ⏳ Next |
 | M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | Planned |
 | M6 | Shared folders (virtio-fs) | Planned |
 | M7 | Firmware boot: UEFI, so installer ISOs boot | Planned |
@@ -53,7 +53,7 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 - A driver that breaks the virtqueue protocol gets `DEVICE_NEEDS_RESET` for that device;
   the VMM carries on.
 
-## M3: a Ferro engine
+## M3: a Ferro engine ✅
 
 - A third engine, `ferro`, next to Apple's and QEMU's, for ARM64 Linux VMs that boot a
   kernel directly.
@@ -61,6 +61,10 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
   press the power button, force the VM off, or (later) suspend it.
 - Reboots restart the VM in the same process.
 - The app's entitlements gain `com.apple.security.hypervisor`.
+- The app's *Boot* section can choose a kernel and initrd for Linux VMs, which the Ferro
+  engine needs; the command line gets `console=ttyAMA0` added.
+- The glue is `src/vmm_engine.rs`: bundle → `VmSpec`, console to `console.log` or the
+  terminal, the VMM's `log` output to the run log (`FERRO_VMM_LOG` sets the level).
 
 ## M4: networking
 
