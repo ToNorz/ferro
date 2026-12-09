@@ -30,7 +30,10 @@ peripherals, described to the guest with a device tree.
 - A display (virtio-gpu, 2D) whose resolution follows the host's window, and a virtio
   keyboard and tablet, through `display::Screen` and `VmHandle`.
 
-Not yet: shared folders, firmware (EFI) boot, Windows. See the
+- Shared folders over virtio-fs, served by the VMM's own FUSE server and confined to the
+  shared directories.
+
+Not yet: firmware (EFI) boot, Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
 ## Using it
@@ -52,6 +55,7 @@ let spec = VmSpec {
     entropy: true,
     net: None,
     display: None,
+    filesystems: Vec::new(),
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -98,9 +102,10 @@ src/
     pl011.rs            serial port
     pl031.rs            real-time clock
     pl061.rs            GPIO controller, wired to the power button
-    virtio/             virtio over MMIO: split virtqueues, block, GPU, input, network, entropy
+    virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy
   net/                network backends: user-mode NAT through libslirp
   display.rs          the guest's screen and input events, for the host's window
+  fs/                 shared folders: the FUSE protocol, the server, macOS to Linux translation
 examples/
   display_smoke.rs    boot a kernel with a display, type on it, save the screen
 docs/

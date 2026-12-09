@@ -11,8 +11,8 @@ its own commit.
 | M3 | A Ferro engine: run VMs from the app | ✅ Done |
 | M4 | Networking (virtio-net over user-mode NAT) | ✅ Done |
 | M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | ✅ Done |
-| M6 | Shared folders (virtio-fs) | ⏳ Next |
-| M7 | Firmware boot: UEFI, so installer ISOs boot | Planned |
+| M6 | Shared folders (virtio-fs) | ✅ Done |
+| M7 | Firmware boot: UEFI, so installer ISOs boot | ⏳ Next |
 | M8 | Suspend to disk and snapshots | Planned |
 | M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | Planned |
 | M10 | Audio, clipboard, nested virtualization, 3D graphics | Planned |
@@ -100,9 +100,23 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 - Not yet: the guest's own cursor image (the host pointer is shown), EDID, and copying the
   frame without a CPU copy (IOSurface).
 
-## M6: shared folders
+## M6: shared folders ✅
 
-- A virtio-fs device with a FUSE server that maps guest requests onto host files.
+- virtio-fs, with a FUSE server (`fs/`) written for the VMM: lookups and attributes,
+  create, read, write, truncate, chmod and timestamps, directories, rename (with
+  `RENAME_NOREPLACE` and `RENAME_EXCHANGE`), hard and symbolic links, statfs and lseek.
+  Extended attributes and locks answer `ENOSYS`, so the guest's kernel handles locks
+  itself and skips xattrs.
+- A virtual root listing each shared directory by name, read-only or not, as Apple's
+  `VZMultipleDirectoryShare` does, under the same tag (`ferro`), so the same
+  `mount -t virtiofs ferro /mnt` works on the Apple and Ferro engines.
+- Confinement: host calls are always relative to an open directory of the share, with
+  single-component names and no symlink following, so guest-made symlinks can't reach
+  outside. Only regular files can be opened, so the guest can't make the VMM block on a
+  FIFO or device.
+- Translation from macOS to Linux of error numbers, open flags and device numbers.
+- Requests run on the vCPU thread that queued them. Not yet: DAX (mapping files into the
+  guest), a thread pool for requests, and mapping host file owners to guest users.
 
 ## M7: firmware boot
 

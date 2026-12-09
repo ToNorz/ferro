@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use ferro_vmm::display::Screen;
+use ferro_vmm::fs::{FsSpec, SharedDir};
 use ferro_vmm::net::{NetSpec, Slirp};
 use ferro_vmm::{ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
 
@@ -79,6 +80,20 @@ fn network(cfg: &VmConfig) -> Result<Option<(NetSpec, String)>> {
     let mac = cfg.mac_address.as_deref().and_then(ferro_vmm::net::parse_mac).unwrap_or(DEFAULT_MAC);
     let backend = Box::new(Slirp { library: library.clone(), port_forwards: Vec::new() });
     Ok(Some((NetSpec { mac, backend }, library.display().to_string())))
+}
+
+/// The VM's shared folders as one virtio-fs filesystem, tagged like the Apple engine's, so
+/// `mount -t virtiofs ferro /mnt` works on either.
+fn shared_folders(cfg: &VmConfig) -> Vec<FsSpec> {
+    if cfg.shared_folders.is_empty() {
+        return Vec::new();
+    }
+    let dirs = cfg
+        .shared_folders
+        .iter()
+        .map(|s| SharedDir { name: s.name.clone(), path: s.path.clone(), read_only: s.read_only })
+        .collect();
+    vec![FsSpec { tag: crate::machine::LINUX_SHARE_TAG.into(), dirs }]
 }
 
 /// The MAC address for a VM whose config has none (or a malformed one): QEMU's default.
@@ -207,6 +222,7 @@ impl Boot {
             entropy: true,
             net: None,
             display: None,
+            filesystems: Vec::new(),
         }
     }
 }
@@ -226,7 +242,12 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         status(&format!("network: NAT through {library}, MAC {}", ferro_vmm::net::format_mac(&net.mac)));
     }
     if !cfg.shared_folders.is_empty() {
-        status("the Ferro engine can't share folders yet; they're skipped");
+        let names: Vec<&str> = cfg.shared_folders.iter().map(|s| s.name.as_str()).collect();
+        status(&format!(
+            "shared folders: {} (in the guest: mount -t virtiofs {} /mnt)",
+            names.join(", "),
+            crate::machine::LINUX_SHARE_TAG
+        ));
     }
 
     log::set_logger(&LOGGER).map(|()| log::set_max_level(log_level())).ok();
@@ -269,6 +290,7 @@ fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen
         // A fresh NAT for every boot, as a reboot of a real machine would get a new link.
         spec.net = network(cfg)?.map(|(net, _)| net);
         spec.display = screen.clone();
+        spec.filesystems = shared_folders(cfg);
         match boot_once(spec, control)? {
             ExitReason::Reset if !control.stopping.load(Ordering::SeqCst) => {
                 status("the guest restarted");

@@ -18,6 +18,7 @@ use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
 use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
 use crate::devices::virtio::block::Block;
+use crate::devices::virtio::fs::Fs;
 use crate::devices::virtio::gpu::Gpu;
 use crate::devices::virtio::input::{self, Input, InputEvent, InputEvents, Kind as InputKind};
 use crate::devices::virtio::net::{Net, NetRx};
@@ -355,7 +356,7 @@ impl<H: Hypervisor> Vm<H> {
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 
         // virtio devices take slots from 0 up: disks in order, then the entropy source, the
-        // network card, and the display's GPU, keyboard and tablet. Devices with work that
+        // network card, shared folders, and the display's GPU, keyboard and tablet. Devices with work that
         // arrives from another thread get a waker attached to their transport.
         let mut virtio: Vec<(Box<dyn VirtioDevice>, Option<DeviceWaker>)> = Vec::new();
         for (i, disk) in spec.disks.iter().enumerate() {
@@ -369,6 +370,9 @@ impl<H: Hypervisor> Vm<H> {
             let tx = net.backend.start(rx.clone())?;
             let waker = rx.waker.clone();
             virtio.push((Box::new(Net::new(net.mac, rx, tx)), Some(waker)));
+        }
+        for fs in &spec.filesystems {
+            virtio.push((Box::new(Fs::new(fs)), None));
         }
         let (mut keyboard, mut tablet) = (None, None);
         if let Some(screen) = &spec.display {

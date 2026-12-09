@@ -271,7 +271,9 @@ It's early, and it's a separate engine, so the Apple and QEMU engines work as be
   follows the window (one guest pixel per point), and the pointer moves in and out freely,
   with nothing to capture. Linux needs its `virtio-gpu` and `virtio_input` drivers, which
   distribution kernels have. `--headless` runs it with only the serial console.
-- No shared folders or suspend yet. See the
+- Shared folders work as on the Apple engine: `sudo mount -t virtiofs ferro /mnt` in the
+  guest shows each one as a subfolder, read-only ones included.
+- No suspend yet. See the
   [milestones](crates/vmm/docs/MILESTONES.md) for when they arrive.
 - `FERRO_VMM_LOG=debug` makes the VM's run log say more about what the VMM is doing.
 

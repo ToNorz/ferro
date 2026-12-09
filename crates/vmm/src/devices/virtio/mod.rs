@@ -3,13 +3,14 @@
 //! A virtio device talks to its driver through virtqueues in guest memory (`queue`). The
 //! transport (`mmio`) is the register block the driver uses to find the device, agree on
 //! features, set up the queues and say when it has queued work. The devices themselves
-//! (`block`, `gpu`, `input`, `net`, `rng`) only see queues of descriptor chains and their own config space.
+//! (`block`, `fs`, `gpu`, `input`, `net`, `rng`) only see queues of descriptor chains and their own config space.
 //!
 //! Requests are handled synchronously, on the vCPU thread whose write to `QueueNotify`
 //! announced them. The exception is network frames for the guest, which arrive on the
 //! network backend's thread and are handled there (see `net`).
 
 pub mod block;
+pub mod fs;
 pub mod gpu;
 pub mod input;
 pub mod mmio;
@@ -37,6 +38,8 @@ pub mod device_type {
     pub const GPU: u32 = 16;
     /// virtio-input.
     pub const INPUT: u32 = 18;
+    /// virtio-fs.
+    pub const FS: u32 = 26;
 }
 
 /// Feature bits every device shares (bits 24 and up).

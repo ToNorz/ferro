@@ -36,6 +36,7 @@ fn main() -> ferro_vmm::Result<()> {
         entropy: true,
         net: None,
         display: Some(screen.clone()),
+        filesystems: Vec::new(),
     };
     let vm = ferro_vmm::Vm::new(ferro_vmm::hypervisor::hvf::Hvf::new()?, spec)?;
     let handle = vm.handle();

@@ -18,8 +18,8 @@ boots Linux.
 │  bus, irq                │  esr     why the guest exited      │
 │  gic   (GICv3)           │  sysreg  system register IDs       │
 │  pl011 pl031 pl061       │  psci    CPU on/off, power         │
-│  virtio (mmio, blk, gpu, │  timer   virtual timer helpers     │
-│   input, net, rng)       │                                    │
+│  virtio (mmio, blk, fs,  │  timer   virtual timer helpers     │
+│   gpu, input, net, rng)  │                                    │
 │                          │  linux   Image loading             │
 │                          │  fdt     the device tree           │
 ├──────────────────────────┴────────────────────────────────────┤
@@ -29,6 +29,7 @@ boots Linux.
 ├───────────────────────────────────────────────────────────────┤
 │ net/         network backends: libslirp user-mode NAT         │
 │ display.rs   the guest's screen and input, for the host window│
+│ fs/          shared folders: FUSE server for virtio-fs        │
 │ memory.rs    guest RAM          layout.rs   the memory map    │
 └───────────────────────────────────────────────────────────────┘
 ```
@@ -135,7 +136,7 @@ kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a G
   `ChainWriter` read and write across a chain's buffers as if they were one.
 - `mmio.rs`: the transport registers, feature negotiation and the interrupt status
   register.
-- `block.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
+- `block.rs`, `fs.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
   features, queue sizes, config space and what to do when a queue is notified.
 
 Requests are processed synchronously on the vCPU thread that notified the queue. The
@@ -166,6 +167,17 @@ virtio-input as a keyboard and as a tablet.
   space. `VmHandle::key` and friends queue events, each group ending in `SYN_REPORT`, and
   wake the event queue; events wait while the guest has no buffers posted. The tablet
   reports absolute positions from 0 to `POINTER_MAX`.
+
+## Shared folders
+
+`devices/virtio/fs.rs` carries FUSE requests; `fs/server.rs` answers them. The root is
+virtual and lists the shared directories. Every other node is a host directory, held open
+(so it survives renames on the host), or a file reached through its parent directory and
+name. All host calls are `*at` calls relative to an open directory of the share, with names
+that are one path component and with symlinks never followed; the guest sees symlinks as
+symlinks and resolves them itself. Names and attributes may be cached by the guest for one
+second, so changes made on the Mac show up within that. `fs/host.rs` translates macOS error
+numbers, open flags and device numbers to Linux's.
 
 ## Networking
 

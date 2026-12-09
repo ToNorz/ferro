@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::display::Screen;
+use crate::fs::{FsSpec, MAX_TAG_LEN};
 use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
 use crate::net::NetSpec;
 use crate::{Error, Result};
@@ -33,6 +34,8 @@ pub struct VmSpec {
     /// The guest's screen. With one, the guest gets a virtio GPU drawing on it and a virtio
     /// keyboard and tablet, fed through [`crate::VmHandle`].
     pub display: Option<Screen>,
+    /// Shared folders: filesystems the guest mounts with `mount -t virtiofs <tag> <dir>`.
+    pub filesystems: Vec<FsSpec>,
 }
 
 /// A disk backed by a raw image file.
@@ -93,9 +96,15 @@ impl VmSpec {
         let devices = self.disks.len()
             + self.entropy as usize
             + self.net.is_some() as usize
-            + 3 * self.display.is_some() as usize;
+            + 3 * self.display.is_some() as usize
+            + self.filesystems.len();
         if devices > VIRTIO_MMIO_SLOTS {
             return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
+        }
+        for fs in &self.filesystems {
+            if fs.tag.is_empty() || fs.tag.len() > MAX_TAG_LEN {
+                return Err(Error::Config(format!("virtio-fs tag {:?} must be 1 to {MAX_TAG_LEN} bytes", fs.tag)));
+            }
         }
         if self.kernel.cmdline.len() >= 4096 {
             return Err(Error::Config("the kernel command line is longer than 4095 bytes".into()));
@@ -119,6 +128,7 @@ pub(crate) mod tests {
             entropy: false,
             net: None,
             display: None,
+            filesystems: Vec::new(),
         }
     }
 
