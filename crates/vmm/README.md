@@ -27,8 +27,10 @@ peripherals, described to the guest with a device tree.
 - A power button the guest can act on, so Ferro can ask Linux to shut down cleanly.
 - A virtio network card on user-mode NAT (libslirp, loaded at run time), with DHCP, DNS,
   IPv6 and port forwarding.
+- A display (virtio-gpu, 2D) whose resolution follows the host's window, and a virtio
+  keyboard and tablet, through `display::Screen` and `VmHandle`.
 
-Not yet: a display, shared folders, firmware (EFI) boot, Windows. See the
+Not yet: shared folders, firmware (EFI) boot, Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
 ## Using it
@@ -49,6 +51,7 @@ let spec = VmSpec {
     console: ConsoleSpec::new(std::io::stdout()),
     entropy: true,
     net: None,
+    display: None,
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -95,8 +98,11 @@ src/
     pl011.rs            serial port
     pl031.rs            real-time clock
     pl061.rs            GPIO controller, wired to the power button
-    virtio/             virtio over MMIO: split virtqueues, block, network, entropy
+    virtio/             virtio over MMIO: split virtqueues, block, GPU, input, network, entropy
   net/                network backends: user-mode NAT through libslirp
+  display.rs          the guest's screen and input events, for the host's window
+examples/
+  display_smoke.rs    boot a kernel with a display, type on it, save the screen
 docs/
   ARCHITECTURE.md     how the pieces fit together
   MILESTONES.md       what's done and what's next

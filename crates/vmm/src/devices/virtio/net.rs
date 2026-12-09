@@ -10,10 +10,10 @@
 //! bigger than its MTU.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use super::queue::Queue;
-use super::{VirtioDevice, device_type};
+use super::{DeviceWaker, VirtioDevice, device_type};
 use crate::Result;
 use crate::memory::GuestMemory;
 use crate::net::FrameSink;
@@ -49,13 +49,13 @@ const LINK_UP: u16 = 1;
 /// queue takes them.
 pub struct NetRx {
     frames: Mutex<VecDeque<Vec<u8>>>,
-    /// Asks the transport to process the receive queue. Set once the device is on the bus.
-    notify: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Asks the transport to process the receive queue, once the device is on the bus.
+    pub(crate) waker: DeviceWaker,
 }
 
 impl NetRx {
     pub(crate) fn new() -> NetRx {
-        NetRx { frames: Mutex::new(VecDeque::new()), notify: OnceLock::new() }
+        NetRx { frames: Mutex::new(VecDeque::new()), waker: DeviceWaker::default() }
     }
 
     /// Give `frame` (an Ethernet frame, without the virtio header) to the guest.
@@ -69,15 +69,7 @@ impl NetRx {
             frames.push_back(frame);
         }
         // Not under the frames lock: processing the queue takes it.
-        if let Some(notify) = self.notify.get() {
-            notify();
-        }
-    }
-
-    pub(crate) fn set_notify(&self, notify: Box<dyn Fn() + Send + Sync>) {
-        if self.notify.set(notify).is_err() {
-            log::warn!("virtio-net: receive notifier set twice");
-        }
+        self.waker.process_queue(RX as u32);
     }
 
     fn pop(&self) -> Option<Vec<u8>> {
@@ -260,13 +252,9 @@ mod tests {
     }
 
     #[test]
-    fn delivery_notifies_and_reset_forgets() {
+    fn reset_forgets_and_the_backlog_is_bounded() {
         let (mut net, rx, _) = net();
-        let count = Arc::new(Mutex::new(0));
-        let c = count.clone();
-        rx.set_notify(Box::new(move || *c.lock().unwrap() += 1));
         rx.deliver(vec![1]);
-        assert_eq!(*count.lock().unwrap(), 1);
         net.reset();
         assert!(rx.pop().is_none());
         for _ in 0..MAX_PENDING_RX + 5 {

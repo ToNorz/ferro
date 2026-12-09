@@ -9,6 +9,12 @@
 //! - SIGUSR1 (suspend) isn't supported yet, and says so.
 //!
 //! When the guest restarts, the VM is rebuilt and booted again in the same process.
+//!
+//! Unless it's headless, the VM gets a display and a window (`window`): the VM runs on a
+//! thread of its own and AppKit on the main thread.
+
+mod keymap;
+mod window;
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -17,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
+use ferro_vmm::display::Screen;
 use ferro_vmm::net::{NetSpec, Slirp};
 use ferro_vmm::{ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
 
@@ -199,6 +206,7 @@ impl Boot {
             console,
             entropy: true,
             net: None,
+            display: None,
         }
     }
 }
@@ -226,33 +234,56 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     start_signal_thread(control.clone())?;
     if headless {
         start_stdin_thread(control.clone())?;
+        let result = run_vm(&bundle, &boot, &control, None);
+        drop(lock);
+        return result;
     }
 
+    let mtm = objc2_foundation::MainThreadMarker::new().context("VMs must be run from the main thread")?;
+    let (width, height) = window::initial_size(mtm, cfg.display.width, cfg.display.height);
+    let screen = Screen::new(width, height);
+    let name = cfg.name.clone();
+    let vm_control = control.clone();
+    let vm_screen = screen.clone();
+    std::thread::Builder::new().name("vm".into()).spawn(move || {
+        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen));
+        drop(lock);
+        if let Err(e) = result {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        window::vm_stopped();
+    })?;
+    window::run(mtm, name, screen, control)
+}
+
+/// Boot the VM, again after every guest restart, until it powers off or is stopped.
+fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen>) -> Result<()> {
+    let cfg = &bundle.config;
     loop {
         status(&format!(
             "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, `{}`",
             cfg.name, cfg.cpus, cfg.memory_mib, boot.cmdline
         ));
-        let mut spec = boot.spec(cfg, console(&bundle, headless)?);
+        let mut spec = boot.spec(cfg, console(bundle, screen.is_none())?);
         // A fresh NAT for every boot, as a reboot of a real machine would get a new link.
         spec.net = network(cfg)?.map(|(net, _)| net);
-        match boot_once(spec, &control)? {
+        spec.display = screen.clone();
+        match boot_once(spec, control)? {
             ExitReason::Reset if !control.stopping.load(Ordering::SeqCst) => {
                 status("the guest restarted");
                 control.shutdown_requested.store(false, Ordering::SeqCst);
             }
             ExitReason::Reset | ExitReason::Stopped => {
                 status("VM stopped");
-                break;
+                return Ok(());
             }
             ExitReason::PowerOff => {
                 status("the guest powered off");
-                break;
+                return Ok(());
             }
         }
     }
-    drop(lock);
-    Ok(())
 }
 
 /// Build the VM and run it until it powers off, resets or is stopped. The

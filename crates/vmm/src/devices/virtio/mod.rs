@@ -3,13 +3,15 @@
 //! A virtio device talks to its driver through virtqueues in guest memory (`queue`). The
 //! transport (`mmio`) is the register block the driver uses to find the device, agree on
 //! features, set up the queues and say when it has queued work. The devices themselves
-//! (`block`, `net`, `rng`) only see queues of descriptor chains and their own config space.
+//! (`block`, `gpu`, `input`, `net`, `rng`) only see queues of descriptor chains and their own config space.
 //!
 //! Requests are handled synchronously, on the vCPU thread whose write to `QueueNotify`
 //! announced them. The exception is network frames for the guest, which arrive on the
 //! network backend's thread and are handled there (see `net`).
 
 pub mod block;
+pub mod gpu;
+pub mod input;
 pub mod mmio;
 pub mod net;
 pub mod queue;
@@ -17,6 +19,8 @@ pub mod rng;
 
 pub use mmio::MmioTransport;
 pub use queue::{ChainReader, ChainWriter, DescriptorChain, Queue};
+
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::Result;
 use crate::memory::GuestMemory;
@@ -29,6 +33,10 @@ pub mod device_type {
     pub const BLOCK: u32 = 2;
     /// virtio-rng (entropy source).
     pub const RNG: u32 = 4;
+    /// virtio-gpu.
+    pub const GPU: u32 = 16;
+    /// virtio-input.
+    pub const INPUT: u32 = 18;
 }
 
 /// Feature bits every device shares (bits 24 and up).
@@ -64,6 +72,43 @@ pub trait VirtioDevice: Send {
 
     /// The driver reset the device: forget any state that came from it.
     fn reset(&mut self) {}
+
+    /// The host changed something the device reports in its config space (through a
+    /// [`DeviceWaker`]). Update it; the transport then tells the driver.
+    fn config_changed(&mut self) {}
+}
+
+/// Lets something outside a device, on another thread, make its transport act: process a
+/// queue (such as received frames or input events that are waiting) or report a config
+/// change. Attached to the transport when the VM is built; does nothing before that or
+/// after the VM is gone, and can be attached again to the next VM's transport.
+#[derive(Clone, Default)]
+pub struct DeviceWaker {
+    transport: Arc<Mutex<Option<Weak<Mutex<MmioTransport>>>>>,
+}
+
+impl DeviceWaker {
+    pub(crate) fn attach(&self, transport: &Arc<Mutex<MmioTransport>>) {
+        *self.transport.lock().expect("device waker lock poisoned") = Some(Arc::downgrade(transport));
+    }
+
+    fn transport(&self) -> Option<Arc<Mutex<MmioTransport>>> {
+        self.transport.lock().expect("device waker lock poisoned").as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Process queue `index` now.
+    pub fn process_queue(&self, index: u32) {
+        if let Some(t) = self.transport() {
+            t.lock().expect("virtio transport lock poisoned").process_queue(index);
+        }
+    }
+
+    /// Tell the device and its driver that its config changed.
+    pub fn config_changed(&self) {
+        if let Some(t) = self.transport() {
+            t.lock().expect("virtio transport lock poisoned").config_changed();
+        }
+    }
 }
 
 /// Serve a config space read from `config`'s bytes; reads past its end return zeros.

@@ -33,6 +33,10 @@ mod reg {
     pub const QUEUE_DRIVER_HIGH: u64 = 0x094;
     pub const QUEUE_DEVICE_LOW: u64 = 0x0a0;
     pub const QUEUE_DEVICE_HIGH: u64 = 0x0a4;
+    pub const SHM_LEN_LOW: u64 = 0x0b0;
+    pub const SHM_LEN_HIGH: u64 = 0x0b4;
+    pub const SHM_BASE_LOW: u64 = 0x0b8;
+    pub const SHM_BASE_HIGH: u64 = 0x0bc;
     pub const CONFIG_GENERATION: u64 = 0x0fc;
     pub const CONFIG: u64 = 0x100;
 }
@@ -156,6 +160,16 @@ impl MmioTransport {
         self.status = value | (self.status & status::DEVICE_NEEDS_RESET);
     }
 
+    /// The host changed the device's config: let the device update it, then interrupt the
+    /// driver so it reads it again.
+    pub fn config_changed(&mut self) {
+        self.device.config_changed();
+        self.config_generation = self.config_generation.wrapping_add(1);
+        if self.status & status::DRIVER_OK != 0 {
+            self.set_interrupt(interrupt::CONFIG_CHANGE);
+        }
+    }
+
     /// Process queue `index` as if the driver had notified it. Devices with work that
     /// doesn't come from the driver, such as received network frames, use this.
     pub fn process_queue(&mut self, index: u32) {
@@ -225,6 +239,9 @@ impl MmioDevice for MmioTransport {
             reg::INTERRUPT_STATUS => self.interrupt_status,
             reg::STATUS => self.status,
             reg::CONFIG_GENERATION => self.config_generation,
+            // No shared memory regions: the spec has their length and base read as all ones.
+            // Zero would describe an empty region at address 0, which drivers try to claim.
+            reg::SHM_LEN_LOW | reg::SHM_LEN_HIGH | reg::SHM_BASE_LOW | reg::SHM_BASE_HIGH => u32::MAX,
             _ => 0,
         };
         write_le(data, value as u64);

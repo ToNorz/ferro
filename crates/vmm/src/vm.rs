@@ -18,9 +18,12 @@ use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
 use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
 use crate::devices::virtio::block::Block;
-use crate::devices::virtio::net::{self as vnet, Net, NetRx};
+use crate::devices::virtio::gpu::Gpu;
+use crate::devices::virtio::input::{self, Input, InputEvent, InputEvents, Kind as InputKind};
+use crate::devices::virtio::net::{Net, NetRx};
 use crate::devices::virtio::rng::Rng;
-use crate::devices::virtio::{MmioTransport, VirtioDevice};
+use crate::devices::virtio::{DeviceWaker, MmioTransport, VirtioDevice};
+use crate::display::MouseButton;
 use crate::hypervisor::{Hypervisor, Kick};
 use crate::layout::{self, spi, spi_intid};
 use crate::memory::GuestMemory;
@@ -141,6 +144,8 @@ pub(crate) struct Machine {
     pub(crate) gic: Arc<Gic>,
     pub(crate) uart: Arc<Mutex<Pl011>>,
     pub(crate) gpio: Arc<Mutex<Pl061>>,
+    keyboard: Option<Arc<InputEvents>>,
+    tablet: Option<Arc<InputEvents>>,
     pub(crate) cpus: Vec<CpuSlot>,
     pub(crate) boot: BootLayout,
     stopping: AtomicBool,
@@ -266,6 +271,54 @@ impl VmHandle {
         self.machine.uart.lock().expect("UART lock poisoned").queue_input(bytes);
     }
 
+    /// Press (`pressed`) or release a key on the guest's keyboard. `code` is a Linux key
+    /// code (`KEY_*` in `linux/input-event-codes.h`). Does nothing without a display.
+    pub fn key(&self, code: u16, pressed: bool) {
+        if let Some(kbd) = &self.machine.keyboard {
+            kbd.send(&[InputEvent { kind: input::code::EV_KEY, code, value: pressed as u32 }]);
+        }
+    }
+
+    /// Move the guest's pointer to (`x`, `y`), each from 0 to [`crate::display::POINTER_MAX`]
+    /// across the screen.
+    pub fn mouse_move(&self, x: u32, y: u32) {
+        if let Some(tablet) = &self.machine.tablet {
+            let max = crate::display::POINTER_MAX;
+            tablet.send(&[
+                InputEvent { kind: input::code::EV_ABS, code: input::code::ABS_X, value: x.min(max) },
+                InputEvent { kind: input::code::EV_ABS, code: input::code::ABS_Y, value: y.min(max) },
+            ]);
+        }
+    }
+
+    /// Press or release a mouse button.
+    pub fn mouse_button(&self, button: MouseButton, pressed: bool) {
+        if let Some(tablet) = &self.machine.tablet {
+            let code = match button {
+                MouseButton::Left => input::code::BTN_LEFT,
+                MouseButton::Right => input::code::BTN_RIGHT,
+                MouseButton::Middle => input::code::BTN_MIDDLE,
+            };
+            tablet.send(&[InputEvent { kind: input::code::EV_KEY, code, value: pressed as u32 }]);
+        }
+    }
+
+    /// Turn the wheel: `dy` notches up (positive) or down, `dx` right (positive) or left.
+    pub fn scroll(&self, dx: i32, dy: i32) {
+        if let Some(tablet) = &self.machine.tablet {
+            let mut events = Vec::new();
+            if dy != 0 {
+                events.push(InputEvent { kind: input::code::EV_REL, code: input::code::REL_WHEEL, value: dy as u32 });
+            }
+            if dx != 0 {
+                events.push(InputEvent { kind: input::code::EV_REL, code: input::code::REL_HWHEEL, value: dx as u32 });
+            }
+            if !events.is_empty() {
+                tablet.send(&events);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn machine(&self) -> &Arc<Machine> {
         &self.machine
@@ -301,37 +354,38 @@ impl<H: Hypervisor> Vm<H> {
         let gpio = Arc::new(Mutex::new(Pl061::new(irq(spi::GPIO))));
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 
-        // virtio devices take slots from 0 up: disks in order, then the entropy source, then
-        // the network card.
-        let mut virtio: Vec<Box<dyn VirtioDevice>> = Vec::new();
+        // virtio devices take slots from 0 up: disks in order, then the entropy source, the
+        // network card, and the display's GPU, keyboard and tablet. Devices with work that
+        // arrives from another thread get a waker attached to their transport.
+        let mut virtio: Vec<(Box<dyn VirtioDevice>, Option<DeviceWaker>)> = Vec::new();
         for (i, disk) in spec.disks.iter().enumerate() {
-            virtio.push(Box::new(Block::open(&disk.path, disk.read_only, &format!("ferro-disk{i}"))?));
+            virtio.push((Box::new(Block::open(&disk.path, disk.read_only, &format!("ferro-disk{i}"))?), None));
         }
         if spec.entropy {
-            virtio.push(Box::new(Rng));
+            virtio.push((Box::new(Rng), None));
         }
-        let mut net_rx = None;
         if let Some(net) = spec.net {
             let rx = Arc::new(NetRx::new());
             let tx = net.backend.start(rx.clone())?;
-            net_rx = Some((virtio.len(), rx.clone()));
-            virtio.push(Box::new(Net::new(net.mac, rx, tx)));
+            let waker = rx.waker.clone();
+            virtio.push((Box::new(Net::new(net.mac, rx, tx)), Some(waker)));
+        }
+        let (mut keyboard, mut tablet) = (None, None);
+        if let Some(screen) = &spec.display {
+            virtio.push((Box::new(Gpu::new(screen.clone())), Some(screen.waker().clone())));
+            for (kind, slot) in [(InputKind::Keyboard, &mut keyboard), (InputKind::Tablet, &mut tablet)] {
+                let events = Arc::new(InputEvents::default());
+                let waker = events.waker.clone();
+                virtio.push((Box::new(Input::new(kind, events.clone())), Some(waker)));
+                *slot = Some(events);
+            }
         }
         let virtio_slots = virtio.len();
-        for (slot, device) in virtio.into_iter().enumerate() {
+        for (slot, (device, waker)) in virtio.into_iter().enumerate() {
             let irq = irq(spi::VIRTIO_MMIO_BASE + slot as u32);
             let transport = Arc::new(Mutex::new(MmioTransport::new(device, memory.clone(), irq)));
-            if let Some((net_slot, rx)) = &net_rx
-                && *net_slot == slot
-            {
-                // Received frames arrive on the backend's thread, which then processes the
-                // receive queue itself. Weak, so the backend doesn't keep the VM alive.
-                let weak = Arc::downgrade(&transport);
-                rx.set_notify(Box::new(move || {
-                    if let Some(transport) = weak.upgrade() {
-                        transport.lock().expect("virtio transport lock poisoned").process_queue(vnet::RX as u32);
-                    }
-                }));
+            if let Some(waker) = waker {
+                waker.attach(&transport);
             }
             bus.insert(layout::virtio_mmio_base(slot), layout::VIRTIO_MMIO_SIZE, transport)?;
         }
@@ -360,6 +414,8 @@ impl<H: Hypervisor> Vm<H> {
             gic,
             uart,
             gpio,
+            keyboard,
+            tablet,
             cpus,
             boot,
             stopping: AtomicBool::new(false),

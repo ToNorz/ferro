@@ -18,8 +18,8 @@ boots Linux.
 │  bus, irq                │  esr     why the guest exited      │
 │  gic   (GICv3)           │  sysreg  system register IDs       │
 │  pl011 pl031 pl061       │  psci    CPU on/off, power         │
-│  virtio (mmio, blk,      │  timer   virtual timer helpers     │
-│          net, rng)       │                                    │
+│  virtio (mmio, blk, gpu, │  timer   virtual timer helpers     │
+│   input, net, rng)       │                                    │
 │                          │  linux   Image loading             │
 │                          │  fdt     the device tree           │
 ├──────────────────────────┴────────────────────────────────────┤
@@ -28,6 +28,7 @@ boots Linux.
 │   mock.rs    scripted vCPUs (tests)                           │
 ├───────────────────────────────────────────────────────────────┤
 │ net/         network backends: libslirp user-mode NAT         │
+│ display.rs   the guest's screen and input, for the host window│
 │ memory.rs    guest RAM          layout.rs   the memory map    │
 └───────────────────────────────────────────────────────────────┘
 ```
@@ -134,7 +135,7 @@ kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a G
   `ChainWriter` read and write across a chain's buffers as if they were one.
 - `mmio.rs`: the transport registers, feature negotiation and the interrupt status
   register.
-- `block.rs`, `net.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
+- `block.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
   features, queue sizes, config space and what to do when a queue is notified.
 
 Requests are processed synchronously on the vCPU thread that notified the queue. The
@@ -142,6 +143,29 @@ exception is frames for the guest's network card: the backend's thread queues th
 `NetRx` and processes the receive queue itself, through the transport's lock, which
 interrupts the guest. Frames that arrive while the guest has no free receive buffers wait
 (up to 1024) until its next notify.
+
+Work that starts outside the guest (received frames, key presses, a new resolution)
+reaches a device through a `DeviceWaker`, attached to its transport when the VM is built:
+it locks the transport and processes the queue, or reports a config change, from the
+calling thread.
+
+## Display and input
+
+With a `display::Screen` in the spec, the VM gets three more devices: virtio-gpu, and
+virtio-input as a keyboard and as a tablet.
+
+- The GPU (`gpu.rs`) is 2D only. The guest creates resources, attaches pages of its RAM as
+  their backing, and asks for rectangles to be copied into them (`TRANSFER_TO_HOST_2D`)
+  and shown (`RESOURCE_FLUSH`). Flushes of the resource set as scanout 0 are copied into
+  the screen's frame, converted to 32-bit little-endian XRGB, and the screen's generation
+  goes up. Commands complete synchronously, so fences are returned already signalled.
+- The host's window polls the generation and draws the frame. To resize, it calls
+  `Screen::set_size`; the GPU sets `VIRTIO_GPU_EVENT_DISPLAY` and the transport raises a
+  config change interrupt, and the guest reads the display info again.
+- The input devices (`input.rs`) describe themselves in evdev terms through their config
+  space. `VmHandle::key` and friends queue events, each group ending in `SYN_REPORT`, and
+  wake the event queue; events wait while the guest has no buffers posted. The tablet
+  reports absolute positions from 0 to `POINTER_MAX`.
 
 ## Networking
 

@@ -267,7 +267,11 @@ It's early, and it's a separate engine, so the Apple and QEMU engines work as be
 - With networking on, the guest gets a virtio network card on a private NAT, like the QEMU
   engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
   that comes with Ferro's QEMU.
-- No display, shared folders or suspend yet. See the
+- The VM opens in a window with a display, keyboard and mouse. The guest's resolution
+  follows the window (one guest pixel per point), and the pointer moves in and out freely,
+  with nothing to capture. Linux needs its `virtio-gpu` and `virtio_input` drivers, which
+  distribution kernels have. `--headless` runs it with only the serial console.
+- No shared folders or suspend yet. See the
   [milestones](crates/vmm/docs/MILESTONES.md) for when they arrive.
 - `FERRO_VMM_LOG=debug` makes the VM's run log say more about what the VMM is doing.
 

@@ -277,6 +277,9 @@ fn identifies_the_device() {
     w32(&mut t, 0x30, 2);
     assert_eq!(r32(&mut t, 0x34), 0, "no queue 2");
     assert_eq!(r32(&mut t, 0x100), 0x0403_0201, "config space");
+    for shm in [0xb0, 0xb4, 0xb8, 0xbc] {
+        assert_eq!(r32(&mut t, shm), u32::MAX, "no shared memory region ({shm:#x})");
+    }
 }
 
 #[test]

@@ -10,8 +10,8 @@ its own commit.
 | M2 | virtio block and entropy devices, power button | ✅ Done |
 | M3 | A Ferro engine: run VMs from the app | ✅ Done |
 | M4 | Networking (virtio-net over user-mode NAT) | ✅ Done |
-| M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | ⏳ Next |
-| M6 | Shared folders (virtio-fs) | Planned |
+| M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | ✅ Done |
+| M6 | Shared folders (virtio-fs) | ⏳ Next |
 | M7 | Firmware boot: UEFI, so installer ISOs boot | Planned |
 | M8 | Suspend to disk and snapshots | Planned |
 | M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | Planned |
@@ -78,12 +78,27 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
   off the hardened runtime, as they already did for QEMU: its library validation needs a
   Team ID to load libslirp. Developer ID builds keep it.
 
-## M5: display and input
+## M5: display and input ✅
 
-- virtio-gpu in 2D mode: the guest renders into resources in its own memory, and the VMM
-  copies damaged rectangles into a `CALayer` in the VM's window.
-- virtio-input keyboard and tablet, with a macOS key code to Linux key code table.
-- The VM window and its menus reuse the runner's AppKit code.
+- virtio-gpu in 2D mode: 2D resources backed by guest pages, transfers and flushes into a
+  `display::Screen` that outlives each boot, with a cap on host memory per guest. The
+  guest's resolution follows the host: `Screen::set_size` raises a display event and the
+  guest re-reads the display info, as on a monitor hot-plug.
+- virtio-input: a keyboard and an absolute tablet (three buttons, both wheels), so the
+  pointer needs no capture. `VmHandle` gains `key`, `mouse_move`, `mouse_button` and
+  `scroll`.
+- `DeviceWaker` lets other threads (the window, the network backend) make a transport
+  process a queue or report a config change; the network card uses it too.
+- virtio-mmio reports no shared memory regions as the spec says (all ones). Linux's
+  virtio-gpu wouldn't probe without that.
+- The Ferro engine opens a window unless headless: the VM runs on its own thread, the view
+  shows the screen through its layer, sends keys (a macOS to Linux key code table) and the
+  pointer, and resizes the guest to the window. Machine ▸ Shut Down and Force Stop, and
+  closing the window asks first, as with the other engines.
+- `examples/display_smoke.rs` boots a kernel with a display, types on the keyboard and
+  saves the screen, to check the devices on a real guest.
+- Not yet: the guest's own cursor image (the host pointer is shown), EDID, and copying the
+  frame without a CPU copy (IOSurface).
 
 ## M6: shared folders
 

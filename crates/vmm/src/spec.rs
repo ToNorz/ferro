@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::display::Screen;
 use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
 use crate::net::NetSpec;
 use crate::{Error, Result};
@@ -29,6 +30,9 @@ pub struct VmSpec {
     pub entropy: bool,
     /// The guest's network card, if it has one.
     pub net: Option<NetSpec>,
+    /// The guest's screen. With one, the guest gets a virtio GPU drawing on it and a virtio
+    /// keyboard and tablet, fed through [`crate::VmHandle`].
+    pub display: Option<Screen>,
 }
 
 /// A disk backed by a raw image file.
@@ -86,7 +90,10 @@ impl VmSpec {
                 self.memory_mib
             )));
         }
-        let devices = self.disks.len() + self.entropy as usize + self.net.is_some() as usize;
+        let devices = self.disks.len()
+            + self.entropy as usize
+            + self.net.is_some() as usize
+            + 3 * self.display.is_some() as usize;
         if devices > VIRTIO_MMIO_SLOTS {
             return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
         }
@@ -111,6 +118,7 @@ pub(crate) mod tests {
             console: ConsoleSpec::discard(),
             entropy: false,
             net: None,
+            display: None,
         }
     }
 
