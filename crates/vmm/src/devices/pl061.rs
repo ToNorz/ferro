@@ -7,6 +7,8 @@
 use super::bus::MmioDevice;
 use super::irq::IrqLine;
 use super::{read_le, write_le};
+use crate::Result;
+use crate::snapshot::{StateReader, StateWriter};
 
 /// Register offsets.
 mod reg {
@@ -129,6 +131,31 @@ impl MmioDevice for Pl061 {
             _ => return,
         }
         self.detect(before);
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str("pl061");
+        for v in [self.output, self.dir, self.is, self.ibe, self.iev, self.ie, self.ris, self.afsel] {
+            w.u8(v);
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag("pl061")?;
+        for v in [
+            &mut self.output,
+            &mut self.dir,
+            &mut self.is,
+            &mut self.ibe,
+            &mut self.iev,
+            &mut self.ie,
+            &mut self.ris,
+            &mut self.afsel,
+        ] {
+            *v = r.u8()?;
+        }
+        self.update();
+        Ok(())
     }
 }
 

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::Result;
 use crate::memory::GuestMemory;
+use crate::snapshot::{StateReader, StateWriter};
 
 /// Device type IDs, from the virtio specification.
 pub mod device_type {
@@ -79,6 +80,14 @@ pub trait VirtioDevice: Send {
     /// The host changed something the device reports in its config space (through a
     /// [`DeviceWaker`]). Update it; the transport then tells the driver.
     fn config_changed(&mut self) {}
+
+    /// Save the device's own state, for suspend.
+    fn save(&self, _w: &mut StateWriter) {}
+
+    /// Put back what [`VirtioDevice::save`] wrote.
+    fn restore(&mut self, _r: &mut StateReader, _mem: &GuestMemory) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Lets something outside a device, on another thread, make its transport act: process a

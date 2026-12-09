@@ -104,7 +104,7 @@ impl FerroApp {
                 let can_suspend = match vm.config.engine() {
                     Engine::Apple => true,
                     Engine::Qemu => crate::qemu::can_suspend(&vm.config),
-                    Engine::Ferro => false,
+                    Engine::Ferro => true,
                 };
                 primary.push(
                     Button::new("suspend")

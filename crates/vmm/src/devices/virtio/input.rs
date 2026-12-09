@@ -18,6 +18,7 @@ use super::{DeviceWaker, VirtioDevice, device_type};
 use crate::Result;
 use crate::display::POINTER_MAX;
 use crate::memory::GuestMemory;
+use crate::snapshot::{StateReader, StateWriter};
 
 /// The event queue's index.
 pub const EVENTS: usize = 0;
@@ -268,6 +269,25 @@ impl VirtioDevice for Input {
         self.select = 0;
         self.subsel = 0;
         self.events.clear();
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str(match self.kind {
+            Kind::Keyboard => "virtio-keyboard",
+            Kind::Tablet => "virtio-tablet",
+        });
+        w.u8(self.select);
+        w.u8(self.subsel);
+    }
+
+    fn restore(&mut self, r: &mut StateReader, _mem: &GuestMemory) -> Result<()> {
+        r.expect_tag(match self.kind {
+            Kind::Keyboard => "virtio-keyboard",
+            Kind::Tablet => "virtio-tablet",
+        })?;
+        self.select = r.u8()?;
+        self.subsel = r.u8()?;
+        Ok(())
     }
 }
 

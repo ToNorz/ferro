@@ -10,6 +10,8 @@ use std::io::Write;
 use super::bus::MmioDevice;
 use super::irq::IrqLine;
 use super::{read_le, write_le};
+use crate::Result;
+use crate::snapshot::{StateReader, StateWriter};
 
 mod reg {
     pub const DR: u64 = 0x000;
@@ -156,6 +158,32 @@ impl MmioDevice for Pl011 {
 
     fn write(&mut self, offset: u64, data: &[u8]) {
         self.write_reg(offset, read_le(data) as u32);
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str("pl011");
+        for v in [self.raised, self.mask, self.ilpr, self.ibrd, self.fbrd, self.lcr_h, self.cr, self.ifls, self.dmacr] {
+            w.u32(v);
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag("pl011")?;
+        for v in [
+            &mut self.raised,
+            &mut self.mask,
+            &mut self.ilpr,
+            &mut self.ibrd,
+            &mut self.fbrd,
+            &mut self.lcr_h,
+            &mut self.cr,
+            &mut self.ifls,
+            &mut self.dmacr,
+        ] {
+            *v = r.u32()?;
+        }
+        self.update_irq();
+        Ok(())
     }
 }
 

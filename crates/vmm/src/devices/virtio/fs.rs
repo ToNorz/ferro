@@ -7,6 +7,7 @@ use super::{VirtioDevice, device_type};
 use crate::Result;
 use crate::fs::{FsSpec, MAX_TAG_LEN, Server};
 use crate::memory::GuestMemory;
+use crate::snapshot::{StateReader, StateWriter};
 
 /// The high-priority queue (FORGET and INTERRUPT).
 pub const HIPRIO: usize = 0;
@@ -82,6 +83,14 @@ impl VirtioDevice for Fs {
 
     fn reset(&mut self) {
         // The guest mounts again after a reset, with a fresh INIT that resets the server.
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        self.server.save(w);
+    }
+
+    fn restore(&mut self, r: &mut StateReader, _mem: &GuestMemory) -> Result<()> {
+        self.server.restore(r)
     }
 }
 

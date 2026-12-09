@@ -14,6 +14,11 @@ impl SysReg {
         SysReg(((op0 & 3) << 14) | ((op1 & 7) << 11) | ((crn & 15) << 7) | ((crm & 15) << 3) | (op2 & 7))
     }
 
+    /// The register with this packed encoding.
+    pub const fn from_encoding(encoding: u16) -> SysReg {
+        SysReg(encoding)
+    }
+
     /// The packed encoding, which is also Hypervisor.framework's `hv_sys_reg_t` value.
     pub const fn encoding(self) -> u16 {
         self.0
@@ -33,6 +38,52 @@ impl fmt::Debug for SysReg {
         write!(f, "S{op0}_{op1}_C{crn}_C{crm}_{op2}")
     }
 }
+
+/// The EL1 and EL0 system registers that make up a vCPU's state beyond its general and
+/// SIMD registers: what has to be saved and put back for it to carry on exactly where it
+/// was. These are the registers Hypervisor.framework lets the VMM read and write; the GIC
+/// CPU interface's are the VMM's own (`devices::gic`).
+pub const SAVED: &[SysReg] = &[
+    SysReg::new(3, 0, 0, 0, 5),  // MPIDR_EL1
+    SysReg::new(3, 0, 0, 4, 0),  // ID_AA64PFR0_EL1
+    SysReg::new(3, 0, 1, 0, 0),  // SCTLR_EL1
+    SysReg::new(3, 0, 1, 0, 2),  // CPACR_EL1
+    SysReg::new(3, 0, 2, 0, 0),  // TTBR0_EL1
+    SysReg::new(3, 0, 2, 0, 1),  // TTBR1_EL1
+    SysReg::new(3, 0, 2, 0, 2),  // TCR_EL1
+    SysReg::new(3, 0, 2, 1, 0),  // APIAKEYLO_EL1
+    SysReg::new(3, 0, 2, 1, 1),  // APIAKEYHI_EL1
+    SysReg::new(3, 0, 2, 1, 2),  // APIBKEYLO_EL1
+    SysReg::new(3, 0, 2, 1, 3),  // APIBKEYHI_EL1
+    SysReg::new(3, 0, 2, 2, 0),  // APDAKEYLO_EL1
+    SysReg::new(3, 0, 2, 2, 1),  // APDAKEYHI_EL1
+    SysReg::new(3, 0, 2, 2, 2),  // APDBKEYLO_EL1
+    SysReg::new(3, 0, 2, 2, 3),  // APDBKEYHI_EL1
+    SysReg::new(3, 0, 2, 3, 0),  // APGAKEYLO_EL1
+    SysReg::new(3, 0, 2, 3, 1),  // APGAKEYHI_EL1
+    SysReg::new(3, 0, 4, 0, 0),  // SPSR_EL1
+    SysReg::new(3, 0, 4, 0, 1),  // ELR_EL1
+    SysReg::new(3, 0, 4, 1, 0),  // SP_EL0
+    SysReg::new(3, 0, 5, 1, 0),  // AFSR0_EL1
+    SysReg::new(3, 0, 5, 1, 1),  // AFSR1_EL1
+    SysReg::new(3, 0, 5, 2, 0),  // ESR_EL1
+    SysReg::new(3, 0, 6, 0, 0),  // FAR_EL1
+    SysReg::new(3, 0, 7, 4, 0),  // PAR_EL1
+    SysReg::new(3, 0, 10, 2, 0), // MAIR_EL1
+    SysReg::new(3, 0, 10, 3, 0), // AMAIR_EL1
+    SysReg::new(3, 0, 12, 0, 0), // VBAR_EL1
+    SysReg::new(3, 0, 13, 0, 1), // CONTEXTIDR_EL1
+    SysReg::new(3, 0, 13, 0, 4), // TPIDR_EL1
+    SysReg::new(3, 0, 14, 1, 0), // CNTKCTL_EL1
+    SysReg::new(3, 2, 0, 0, 0),  // CSSELR_EL1
+    SysReg::new(3, 3, 13, 0, 2), // TPIDR_EL0
+    SysReg::new(3, 3, 13, 0, 3), // TPIDRRO_EL0
+    SysReg::new(3, 3, 14, 3, 1), // CNTV_CTL_EL0
+    SysReg::new(3, 3, 14, 3, 2), // CNTV_CVAL_EL0
+    SysReg::new(3, 4, 4, 1, 0),  // SP_EL1
+    SysReg::new(2, 0, 0, 2, 0),  // MDCCINT_EL1
+    SysReg::new(2, 0, 0, 2, 2),  // MDSCR_EL1
+];
 
 /// Multiprocessor affinity: identifies a vCPU.
 pub const MPIDR_EL1: SysReg = SysReg::new(3, 0, 0, 0, 5);

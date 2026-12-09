@@ -26,8 +26,10 @@ pub use dist::GicDistributor;
 pub use redist::GicRedistributors;
 
 use super::irq::IrqSink;
+use crate::Result;
 use crate::arch::aarch64::sysreg::mpidr_affinity;
 use crate::hypervisor::Kick;
+use crate::snapshot::{self, StateReader, StateWriter};
 
 /// Interrupt IDs at and above this are special (1020–1023) and never delivered.
 const SPECIAL_INTID: u32 = 1020;
@@ -245,6 +247,88 @@ impl Gic {
             set_level(irq, level);
             s.update();
         }
+    }
+}
+
+impl Irq {
+    fn save(&self, w: &mut StateWriter) {
+        for b in [self.enabled, self.latched, self.level, self.active, self.group1, self.edge] {
+            w.bool(b);
+        }
+        w.u8(self.priority);
+        w.u64(self.route);
+        w.u64(self.target as u64);
+    }
+
+    fn restore(&mut self, r: &mut StateReader, cpus: usize) -> Result<()> {
+        for b in
+            [&mut self.enabled, &mut self.latched, &mut self.level, &mut self.active, &mut self.group1, &mut self.edge]
+        {
+            *b = r.bool()?;
+        }
+        self.priority = r.u8()?;
+        self.route = r.u64()?;
+        self.target = r.u64()? as usize;
+        if self.target >= cpus {
+            return Err(snapshot::bad("an interrupt is routed to a vCPU this VM doesn't have"));
+        }
+        Ok(())
+    }
+}
+
+impl Gic {
+    /// Save the distributor, every redistributor and every CPU interface.
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        let s = self.lock();
+        w.str("gicv3");
+        w.u32(s.ctlr);
+        w.u64(s.spis.len() as u64);
+        s.spis.iter().for_each(|irq| irq.save(w));
+        w.u64(s.cpus.len() as u64);
+        for cpu in &s.cpus {
+            cpu.private.iter().for_each(|irq| irq.save(w));
+            w.u8(cpu.pmr);
+            w.u8(cpu.bpr1);
+            w.bool(cpu.grp1_enabled);
+            w.bool(cpu.split_eoi);
+            w.bool(cpu.asleep);
+            w.u64(cpu.active.len() as u64);
+            for &(priority, intid) in &cpu.active {
+                w.u8(priority);
+                w.u32(intid);
+            }
+        }
+    }
+
+    /// Put back what [`Gic::save`] wrote, for a GIC of the same shape.
+    pub(crate) fn restore(&self, r: &mut StateReader) -> Result<()> {
+        let mut s = self.lock();
+        r.expect_tag("gicv3")?;
+        s.ctlr = r.u32()?;
+        let cpus = s.cpus.len();
+        if r.u64()? as usize != s.spis.len() {
+            return Err(snapshot::bad("the saved GIC has a different number of interrupts"));
+        }
+        for irq in &mut s.spis {
+            irq.restore(r, cpus)?;
+        }
+        if r.u64()? as usize != cpus {
+            return Err(snapshot::bad("the saved VM has a different number of vCPUs"));
+        }
+        for cpu in &mut s.cpus {
+            for irq in &mut cpu.private {
+                irq.restore(r, cpus)?;
+            }
+            cpu.pmr = r.u8()?;
+            cpu.bpr1 = r.u8()?;
+            cpu.grp1_enabled = r.bool()?;
+            cpu.split_eoi = r.bool()?;
+            cpu.asleep = r.bool()?;
+            let n = r.count(5)?;
+            cpu.active = (0..n).map(|_| Ok((r.u8()?, r.u32()?))).collect::<Result<_>>()?;
+        }
+        s.update();
+        Ok(())
     }
 }
 

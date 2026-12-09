@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use super::{VirtioDevice, feature};
+use crate::Result;
 use crate::devices::bus::MmioDevice;
 use crate::devices::irq::IrqLine;
 use crate::devices::{read_le, write_le};
 use crate::memory::GuestMemory;
+use crate::snapshot::{self, StateReader, StateWriter};
 
 /// Register offsets.
 mod reg {
@@ -286,5 +288,51 @@ impl MmioDevice for MmioTransport {
             reg::QUEUE_DEVICE_HIGH => self.configure_queue(|q| set_half(&mut q.used_ring, true, value)),
             _ => log::debug!("virtio-mmio: write of {value:#x} to unknown register {offset:#x}"),
         }
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str("virtio-mmio");
+        w.u32(self.device.device_type());
+        for v in [self.queue_sel, self.device_features_sel, self.driver_features_sel] {
+            w.u32(v);
+        }
+        w.u64(self.driver_features);
+        w.u32(self.status);
+        w.u32(self.interrupt_status);
+        w.u32(self.config_generation);
+        w.u64(self.queues.len() as u64);
+        self.queues.iter().for_each(|q| q.save(w));
+        let mut device = StateWriter::new();
+        self.device.save(&mut device);
+        w.bytes(&device.into_bytes());
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag("virtio-mmio")?;
+        let kind = r.u32()?;
+        if kind != self.device.device_type() {
+            return Err(snapshot::bad(format!(
+                "the saved state has virtio device type {kind} where this VM has type {}",
+                self.device.device_type()
+            )));
+        }
+        self.queue_sel = r.u32()?;
+        self.device_features_sel = r.u32()?;
+        self.driver_features_sel = r.u32()?;
+        self.driver_features = r.u64()?;
+        self.status = r.u32()?;
+        self.interrupt_status = r.u32()?;
+        self.config_generation = r.u32()?;
+        if r.u64()? as usize != self.queues.len() {
+            return Err(snapshot::bad("a virtio device has a different number of queues"));
+        }
+        for q in &mut self.queues {
+            q.restore(r)?;
+        }
+        let mut device = StateReader::new(r.bytes()?);
+        self.device.restore(&mut device, &self.mem)?;
+        device.finish("virtio device")?;
+        self.irq.set(self.interrupt_status != 0);
+        Ok(())
     }
 }

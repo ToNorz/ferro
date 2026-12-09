@@ -142,6 +142,11 @@ impl Hypervisor for Hvf {
         unsafe { mach_absolute_time() }.wrapping_sub(self.vtimer_offset)
     }
 
+    fn set_counter(&mut self, value: u64) {
+        // SAFETY: no preconditions.
+        self.vtimer_offset = unsafe { mach_absolute_time() }.wrapping_sub(value);
+    }
+
     fn counter_frequency(&self) -> u64 {
         self.counter_frequency
     }
@@ -170,6 +175,8 @@ impl HvfVcpu {
             }
             Reg::Pc => HV_REG_PC,
             Reg::Cpsr => HV_REG_CPSR,
+            Reg::Fpcr => HV_REG_FPCR,
+            Reg::Fpsr => HV_REG_FPSR,
         }
     }
 }
@@ -214,6 +221,18 @@ impl Vcpu for HvfVcpu {
     fn set_sys_reg(&mut self, reg: SysReg, value: u64) -> Result<()> {
         // SAFETY: this thread owns the vCPU.
         check("hv_vcpu_set_sys_reg", unsafe { hv_vcpu_set_sys_reg(self.id, reg.encoding(), value) })
+    }
+
+    fn simd_reg(&self, n: u8) -> Result<u128> {
+        let mut value = 0u128;
+        // SAFETY: this thread owns the vCPU; `value` is a valid, aligned 16-byte out-pointer.
+        check("hv_vcpu_get_simd_fp_reg", unsafe { hv_vcpu_get_simd_fp_reg(self.id, n as u32, &mut value) })?;
+        Ok(value)
+    }
+
+    fn set_simd_reg(&mut self, n: u8, value: u128) -> Result<()> {
+        // SAFETY: this thread owns the vCPU; `value` is a valid 16-byte value the shim loads.
+        check("hv_vcpu_set_simd_fp_reg", unsafe { ferro_hv_vcpu_set_simd_fp_reg(self.id, n as u32, &value) })
     }
 
     fn set_irq_pending(&mut self, pending: bool) -> Result<()> {

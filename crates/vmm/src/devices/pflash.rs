@@ -21,6 +21,7 @@ use super::bus::MmioDevice;
 use super::{read_le, write_le};
 use crate::hypervisor::{Access, MemoryMapper};
 use crate::memory::GuestMemory;
+use crate::snapshot::{StateReader, StateWriter};
 use crate::{Error, Result};
 
 /// The erase block size EDK2's `NorFlashQemuLib` assumes: 256 KiB.
@@ -254,6 +255,44 @@ impl MmioDevice for Pflash {
         if let Err(e) = self.sync_mapping() {
             log::error!("pflash: {e}");
         }
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str(if self.file.is_some() { "pflash-vars" } else { "pflash-code" });
+        let (kind, arg) = match self.mode {
+            Mode::ReadArray => (0, 0),
+            Mode::ReadStatus => (1, 0),
+            Mode::ReadId => (2, 0),
+            Mode::ReadCfi => (3, 0),
+            Mode::Program => (4, 0),
+            Mode::BufferCount => (5, 0),
+            Mode::BufferData(left) => (6, left as u64),
+            Mode::BufferConfirm => (7, 0),
+            Mode::EraseConfirm(block) => (8, block),
+            Mode::LockConfirm => (9, 0),
+        };
+        w.u8(kind);
+        w.u64(arg);
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag(if self.file.is_some() { "pflash-vars" } else { "pflash-code" })?;
+        let (kind, arg) = (r.u8()?, r.u64()?);
+        self.mode = match kind {
+            0 => Mode::ReadArray,
+            1 => Mode::ReadStatus,
+            2 => Mode::ReadId,
+            3 => Mode::ReadCfi,
+            4 => Mode::Program,
+            5 => Mode::BufferCount,
+            6 => Mode::BufferData(arg as u32),
+            7 => Mode::BufferConfirm,
+            8 => Mode::EraseConfirm(arg),
+            9 => Mode::LockConfirm,
+            _ => return Err(crate::snapshot::bad("unknown saved flash mode")),
+        };
+        // The contents are the variable file's, which was kept up to date as it was written.
+        self.sync_mapping()
     }
 }
 

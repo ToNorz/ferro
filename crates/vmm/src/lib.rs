@@ -39,6 +39,7 @@ pub mod hypervisor;
 pub mod layout;
 pub mod memory;
 pub mod net;
+pub mod snapshot;
 mod spec;
 mod vcpu;
 mod vm;

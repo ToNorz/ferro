@@ -13,7 +13,9 @@
 use std::sync::Arc;
 
 use super::bus::MmioDevice;
+use crate::Result;
 use crate::memory::GuestMemory;
+use crate::snapshot::{StateReader, StateWriter};
 
 /// Size of the register block.
 pub const SIZE: u64 = 0x18;
@@ -197,6 +199,40 @@ impl MmioDevice for FwCfg {
             }
             _ => log::debug!("fw_cfg: ignoring a {}-byte write at {offset:#x}", data.len()),
         }
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str("fw_cfg");
+        w.u16(self.selected);
+        w.u64(self.offset as u64);
+        w.u32(self.dma_high);
+        // What the guest wrote to writable files (where its framebuffer is, say).
+        for file in self.files.iter().filter(|f| f.on_write.is_some()) {
+            w.str(&file.name);
+            w.bytes(&file.data);
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag("fw_cfg")?;
+        let (selected, offset, dma_high) = (r.u16()?, r.u64()? as usize, r.u32()?);
+        for file in self.files.iter_mut().filter(|f| f.on_write.is_some()) {
+            if r.str()? != file.name {
+                return Err(crate::snapshot::bad("the saved fw_cfg files differ from this VM's"));
+            }
+            let data = r.bytes()?;
+            if data.len() != file.data.len() {
+                return Err(crate::snapshot::bad("a saved fw_cfg file has the wrong size"));
+            }
+            file.data.copy_from_slice(data);
+            if let Some(on_write) = &mut file.on_write {
+                on_write(&file.data);
+            }
+        }
+        self.select(selected);
+        self.offset = offset;
+        self.dma_high = dma_high;
+        Ok(())
     }
 }
 

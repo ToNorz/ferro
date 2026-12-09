@@ -35,7 +35,10 @@ to the guest with a device tree.
 - Shared folders over virtio-fs, served by the VMM's own FUSE server and confined to the
   shared directories.
 
-Not yet: suspend and snapshots, Windows. See the
+- Suspend to disk: pause a running VM, save it to a file, and build it again from there,
+  even in another process.
+
+Not yet: Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
 ## Using it
@@ -81,7 +84,9 @@ src/
   error.rs            the crate's error type
   spec.rs             VmSpec: what to build
   vm.rs               builds the machine, runs vCPU threads, owns the lifecycle
+  vm/state.rs         pausing, saving to a file, restoring
   vm/tests.rs         whole-VM tests on the scripted backend
+  snapshot.rs         the saved state's encoding
   vcpu.rs             the per-vCPU run loop and exit handling
   memory.rs           guest RAM
   layout.rs           the guest physical memory map

@@ -18,6 +18,8 @@ use std::path::PathBuf;
 
 use super::fuse::{self, Attr, InHeader, op, put_u32, put_u64, u32_at, u64_at};
 use super::host::{self, last_errno, linux};
+use crate::Result;
+use crate::snapshot::{self, StateReader, StateWriter};
 
 /// How long the guest may cache names and attributes, in seconds. Changes made on the host
 /// show up in the guest within this long.
@@ -80,13 +82,21 @@ struct DirEntry {
     kind: u32,
 }
 
+/// A file the guest has open: the host file, the node it was opened through, and the host
+/// flags it was opened with (to open it again on restore).
+struct OpenFile {
+    fd: OwnedFd,
+    node: u64,
+    flags: i32,
+}
+
 /// Serves one virtio-fs filesystem.
 pub struct Server {
     shares: Vec<Share>,
     nodes: HashMap<u64, Node>,
     by_name: HashMap<(u64, Vec<u8>), u64>,
     next_node: u64,
-    files: HashMap<u64, OwnedFd>,
+    files: HashMap<u64, OpenFile>,
     dirs: HashMap<u64, Vec<DirEntry>>,
     next_handle: u64,
 }
@@ -254,7 +264,7 @@ impl Server {
             op::GETATTR => {
                 let fh = u64_at(body, 8);
                 let attr = match self.files.get(&fh) {
-                    Some(fd) if u32_at(body, 0) & 1 != 0 => host::attr(&fstat(fd.as_raw_fd())?),
+                    Some(f) if u32_at(body, 0) & 1 != 0 => host::attr(&fstat(f.fd.as_raw_fd())?),
                     _ => self.stat(node)?,
                 };
                 Ok(fuse::attr_out(&attr, TIMEOUT))
@@ -592,8 +602,9 @@ impl Server {
     fn setattr(&mut self, id: u64, body: &[u8]) -> Reply {
         self.writable(id)?;
         let valid = u32_at(body, 0);
-        let fh_fd =
-            (valid & fuse::fattr::FH != 0).then(|| self.files.get(&u64_at(body, 8)).map(|f| f.as_raw_fd())).flatten();
+        let fh_fd = (valid & fuse::fattr::FH != 0)
+            .then(|| self.files.get(&u64_at(body, 8)).map(|f| f.fd.as_raw_fd()))
+            .flatten();
         // Changes through an open file, the node's own descriptor, or its parent and name.
         let loc = self.loc(id)?;
         let fd = fh_fd.or(match loc {
@@ -673,15 +684,15 @@ impl Server {
         Ok(fuse::attr_out(&attr, TIMEOUT))
     }
 
-    fn add_file(&mut self, fd: OwnedFd) -> u64 {
+    fn add_file(&mut self, fd: OwnedFd, node: u64, flags: i32) -> u64 {
         let fh = self.next_handle;
         self.next_handle += 1;
-        self.files.insert(fh, fd);
+        self.files.insert(fh, OpenFile { fd, node, flags });
         fh
     }
 
     fn file(&self, fh: u64) -> Result<RawFd, i32> {
-        self.files.get(&fh).map(|f| f.as_raw_fd()).ok_or(linux::EBADF)
+        self.files.get(&fh).map(|f| f.fd.as_raw_fd()).ok_or(linux::EBADF)
     }
 
     /// Open a regular file; anything else (devices, FIFOs, sockets) is refused, so the guest
@@ -701,21 +712,18 @@ impl Server {
         let Loc::Entry(dir, name) = self.loc(id)? else { return Err(linux::EISDIR) };
         let host_flags = host::host_open_flags(flags) & !(libc::O_CREAT | libc::O_EXCL);
         let fd = Self::open_regular(dir, name, host_flags, 0)?;
-        Ok(fuse::open_out(self.add_file(fd)))
+        Ok(fuse::open_out(self.add_file(fd, id, host_flags)))
     }
 
     fn create(&mut self, parent: u64, name: &[u8], flags: u32, mode: u32) -> Reply {
         self.writable(parent)?;
         check_name(name)?;
-        let fd = Self::open_regular(
-            self.dir_fd(parent)?,
-            name,
-            host::host_open_flags(flags) | libc::O_CREAT,
-            mode & 0o7777,
-        )?;
+        let host_flags = host::host_open_flags(flags) | libc::O_CREAT;
+        let fd = Self::open_regular(self.dir_fd(parent)?, name, host_flags, mode & 0o7777)?;
         let (id, attr) = self.lookup(parent, name)?;
         let mut reply = fuse::entry_out(id, &attr, TIMEOUT);
-        reply.extend_from_slice(&fuse::open_out(self.add_file(fd)));
+        let reopen = host_flags & !(libc::O_CREAT | libc::O_EXCL | libc::O_TRUNC);
+        reply.extend_from_slice(&fuse::open_out(self.add_file(fd, id, reopen)));
         Ok(reply)
     }
 
@@ -848,6 +856,125 @@ impl Server {
         // SAFETY: valid C string.
         cvt(unsafe { libc::faccessat(dir, c.as_ptr(), mask as libc::c_int, 0) })?;
         Ok(Vec::new())
+    }
+}
+
+// --- suspend ------------------------------------------------------------------------------
+
+impl Server {
+    /// The names leading from node `id`'s share root down to it.
+    fn path_of(&self, id: u64) -> Vec<Vec<u8>> {
+        let mut path = Vec::new();
+        let mut at = id;
+        while let Some(node) = self.nodes.get(&at) {
+            if matches!(node.kind, Kind::Root) || node.parent == fuse::ROOT_ID {
+                break;
+            }
+            path.push(node.name.clone());
+            at = node.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// Save the nodes the guest knows and the files and directories it has open. Host files
+    /// can't be saved, so it's their places in the shares that are kept.
+    pub fn save(&self, w: &mut StateWriter) {
+        w.str("virtio-fs-server");
+        w.u64(self.next_node);
+        w.u64(self.next_handle);
+        let mut ids: Vec<&u64> = self.nodes.keys().filter(|&&id| id != fuse::ROOT_ID).collect();
+        ids.sort_by_key(|&&id| (self.path_of(id).len(), id));
+        w.u64(ids.len() as u64);
+        for &id in ids {
+            let node = &self.nodes[&id];
+            w.u64(id);
+            w.u64(node.parent);
+            w.bytes(&node.name);
+            w.u64(node.share.map_or(u64::MAX, |s| s as u64));
+            w.bool(matches!(node.kind, Kind::Dir(_)));
+            w.u64(node.lookups);
+            w.bool(node.detached);
+        }
+        let mut fhs: Vec<&u64> = self.files.keys().collect();
+        fhs.sort();
+        w.u64(fhs.len() as u64);
+        for fh in fhs {
+            let f = &self.files[fh];
+            w.u64(*fh);
+            w.u64(f.node);
+            w.i64(f.flags as i64);
+        }
+        let mut dhs: Vec<&u64> = self.dirs.keys().collect();
+        dhs.sort();
+        w.u64(dhs.len() as u64);
+        for dh in dhs {
+            w.u64(*dh);
+            let entries = &self.dirs[dh];
+            w.u64(entries.len() as u64);
+            for e in entries {
+                w.bytes(&e.name);
+                w.u64(e.ino);
+                w.u32(e.kind);
+            }
+        }
+    }
+
+    /// Put back what [`Server::save`] wrote: look every node up again by name, and open
+    /// the guest's files again. Anything that's gone from the host since is stale.
+    pub fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag("virtio-fs-server")?;
+        self.reset();
+        self.next_node = r.u64()?;
+        self.next_handle = r.u64()?;
+        // Parents come before their children, so their directories are open first.
+        for _ in 0..r.count(40)? {
+            let (id, parent, name) = (r.u64()?, r.u64()?, r.bytes()?.to_vec());
+            let share = match r.u64()? {
+                u64::MAX => None,
+                s if (s as usize) < self.shares.len() => Some(s as usize),
+                _ => return Err(snapshot::bad("a shared folder was removed since the VM was suspended")),
+            };
+            let (dir, lookups, mut detached) = (r.bool()?, r.u64()?, r.bool()?);
+            let mut kind = Kind::Other;
+            if dir && !detached {
+                let opened = match (parent == fuse::ROOT_ID, share) {
+                    (true, Some(s)) => self.shares[s].fd.as_ref().and_then(|fd| fd.try_clone().ok()),
+                    _ => self.dir_fd(parent).ok().and_then(|fd| {
+                        openat(fd, &name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0).ok()
+                    }),
+                };
+                match opened {
+                    Some(fd) => kind = Kind::Dir(fd),
+                    None => detached = true,
+                }
+            }
+            if !detached {
+                self.by_name.insert((parent, name.clone()), id);
+            }
+            self.nodes.insert(id, Node { kind, parent, name, share, lookups, detached });
+        }
+        for _ in 0..r.count(24)? {
+            let (fh, node, flags) = (r.u64()?, r.u64()?, r.i64()? as i32);
+            let reopened = match self.loc(node) {
+                Ok(Loc::Entry(dir, name)) => Self::open_regular(dir, name, flags, 0).ok(),
+                _ => None,
+            };
+            match reopened {
+                Some(fd) => {
+                    self.files.insert(fh, OpenFile { fd, node, flags });
+                }
+                None => log::warn!("virtio-fs: a file the guest had open is gone from the host"),
+            }
+        }
+        for _ in 0..r.count(16)? {
+            let dh = r.u64()?;
+            let entries = (0..r.count(20)?)
+                .map(|_| Ok(DirEntry { name: r.bytes()?.to_vec(), ino: r.u64()?, kind: r.u32()? }))
+                .collect::<Result<Vec<_>>>()?;
+            self.dirs.insert(dh, entries);
+        }
+        Ok(())
     }
 }
 

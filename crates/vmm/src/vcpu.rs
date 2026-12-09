@@ -11,6 +11,7 @@ use crate::arch::aarch64::sysreg::{
 };
 use crate::arch::aarch64::timer::{self, VTIMER_INTID};
 use crate::hypervisor::{ExceptionExit, Hypervisor, Reg, Vcpu, VcpuExit};
+use crate::vm::state::{CpuState, Start};
 use crate::vm::{CpuWaker, ExitReason, Machine};
 use crate::{Error, Result};
 
@@ -48,10 +49,21 @@ fn run_vcpu<H: Hypervisor>(hv: &H, machine: &Machine, index: usize) -> Result<()
     machine.gic.set_kicker(index, waker);
 
     let mut runner = Runner { hv, machine, vcpu, index, vtimer_masked: false };
-    while let Some((entry, context)) = machine.wait_for_power_on(index) {
-        runner.reset(entry, context)?;
-        log::debug!("vCPU {index} starting at {entry:#x}");
-        if runner.run()? {
+    while let Some(start) = machine.wait_for_power_on(index) {
+        let started = match start {
+            Start::Fresh { entry, context } => {
+                log::debug!("vCPU {index} starting at {entry:#x}");
+                runner.reset(entry, context)
+            }
+            Start::Restore(state) => {
+                log::debug!("vCPU {index} resuming at {:#x}", state.pc);
+                runner.vtimer_masked = state.vtimer_masked;
+                state.apply(&mut runner.vcpu)
+            }
+        };
+        let result = started.and_then(|()| runner.run());
+        machine.leave_running();
+        if result? {
             return Ok(());
         }
         machine.power_off(index);
@@ -87,6 +99,11 @@ impl<H: Hypervisor> Runner<'_, H> {
         loop {
             if self.machine.stopping() {
                 return Ok(true);
+            }
+            if self.machine.pausing() {
+                let state = CpuState::capture(&self.vcpu, self.vtimer_masked)?;
+                self.machine.park(self.index, state, self.hv.counter());
+                continue;
             }
             self.vcpu.set_irq_pending(self.machine.gic.irq_line(self.index))?;
             let flow = match self.vcpu.run()? {

@@ -17,6 +17,7 @@ use super::queue::Queue;
 use super::{VirtioDevice, device_type};
 use crate::display::Screen;
 use crate::memory::GuestMemory;
+use crate::snapshot::{self, StateReader, StateWriter};
 use crate::{Error, Result};
 
 /// The control queue's index.
@@ -467,6 +468,71 @@ impl VirtioDevice for Gpu {
 
     fn config_changed(&mut self) {
         self.display_changed();
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str("virtio-gpu");
+        w.u32(self.events_read);
+        w.u32(self.scanout.resource);
+        let s = self.scanout.rect;
+        for v in [s.x, s.y, s.width, s.height] {
+            w.u32(v);
+        }
+        let mut ids: Vec<&u32> = self.resources.keys().collect();
+        ids.sort();
+        w.u64(ids.len() as u64);
+        for id in ids {
+            let res = &self.resources[id];
+            w.u32(*id);
+            w.u32(res.format);
+            w.u32(res.width);
+            w.u32(res.height);
+            w.bytes(&res.data);
+            w.u64(res.backing.len() as u64);
+            for &(addr, len) in &res.backing {
+                w.u64(addr);
+                w.u32(len);
+            }
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader, mem: &GuestMemory) -> Result<()> {
+        r.expect_tag("virtio-gpu")?;
+        self.events_read = r.u32()?;
+        let resource = r.u32()?;
+        let rect = Rect { x: r.u32()?, y: r.u32()?, width: r.u32()?, height: r.u32()? };
+        self.resources.clear();
+        self.resource_bytes = 0;
+        for _ in 0..r.count(20)? {
+            let id = r.u32()?;
+            let (format, width, height) = (r.u32()?, r.u32()?, r.u32()?);
+            let data = r.bytes()?.to_vec();
+            if channel_offsets(format).is_none()
+                || width > MAX_DIMENSION
+                || height > MAX_DIMENSION
+                || data.len() as u64 != width as u64 * height as u64 * 4
+            {
+                return Err(snapshot::bad("a saved GPU resource is malformed"));
+            }
+            let mut backing = Vec::new();
+            let mut offsets = Vec::new();
+            let mut total = 0;
+            for _ in 0..r.count(12)? {
+                let (addr, len) = (r.u64()?, r.u32()?);
+                if !mem.contains(addr, len as u64) {
+                    return Err(snapshot::bad("a saved GPU resource is backed outside guest RAM"));
+                }
+                backing.push((addr, len));
+                offsets.push(total);
+                total += len as u64;
+            }
+            self.resource_bytes += data.len() as u64;
+            self.resources.insert(id, Resource { format, width, height, data, backing, backing_offsets: offsets });
+        }
+        if resource != 0 && self.set_scanout(rect, 0, resource) != cmd::OK_NODATA {
+            return Err(snapshot::bad("the saved GPU scanout doesn't match its resources"));
+        }
+        Ok(())
     }
 }
 

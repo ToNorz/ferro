@@ -134,7 +134,7 @@ fn tracks_power_states() {
     assert_eq!(m.cpu_on(mpidr(1), entry, 5), psci::SUCCESS);
     assert_eq!(m.cpu_on(mpidr(1), entry, 5), psci::ON_PENDING);
     assert_eq!(m.affinity_info(mpidr(1)), psci::affinity::ON_PENDING);
-    assert_eq!(m.wait_for_power_on(1), Some((entry, 5)));
+    assert_eq!(m.wait_for_power_on(1), Some(super::state::Start::Fresh { entry, context: 5 }));
     assert_eq!(m.affinity_info(mpidr(1)), psci::affinity::ON);
     assert_eq!(m.cpu_on(mpidr(1), entry, 5), psci::ALREADY_ON);
     m.power_off(1);

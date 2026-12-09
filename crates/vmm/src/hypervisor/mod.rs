@@ -25,6 +25,10 @@ pub enum Reg {
     Pc,
     /// `PSTATE`, as the saved program status register value.
     Cpsr,
+    /// The floating-point control register.
+    Fpcr,
+    /// The floating-point status register.
+    Fpsr,
 }
 
 /// What a vCPU exited for, as the backend reports it, before the VMM decodes it.
@@ -71,6 +75,10 @@ pub trait Vcpu {
     fn sys_reg(&self, reg: SysReg) -> Result<u64>;
     /// Write a system register.
     fn set_sys_reg(&mut self, reg: SysReg, value: u64) -> Result<()>;
+    /// Read SIMD and floating-point register `q<n>` (0 to 31).
+    fn simd_reg(&self, n: u8) -> Result<u128>;
+    /// Write SIMD and floating-point register `q<n>`.
+    fn set_simd_reg(&mut self, n: u8, value: u128) -> Result<()>;
     /// Assert or deassert the vCPU's IRQ line for its next run.
     fn set_irq_pending(&mut self, pending: bool) -> Result<()>;
     /// Mask or unmask the virtual timer's exits.
@@ -124,6 +132,9 @@ pub trait Hypervisor: Sync {
     fn create_vcpu(&self, index: usize) -> Result<Self::Vcpu>;
     /// The guest's virtual counter now.
     fn counter(&self) -> u64;
+    /// Make the guest's virtual counter read `value` now, for a restored VM to carry on
+    /// where it was saved. Takes effect for vCPUs created afterwards.
+    fn set_counter(&mut self, value: u64);
     /// The counter's frequency in Hz.
     fn counter_frequency(&self) -> u64;
     /// The most vCPUs this hypervisor can give a VM.

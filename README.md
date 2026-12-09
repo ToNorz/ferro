@@ -278,7 +278,9 @@ separate engine, so the Apple and QEMU engines work as before.
   distribution kernels have. `--headless` runs it with only the serial console.
 - Shared folders work as on the Apple engine: `sudo mount -t virtiofs ferro /mnt` in the
   guest shows each one as a subfolder, read-only ones included.
-- No suspend yet. See the
+- **Suspend** saves the VM to disk and starting it again resumes it, as on the other
+  engines; snapshots of a suspended VM keep its session. Network connections don't
+  survive a suspend, but the guest keeps its address. See the
   [milestones](crates/vmm/docs/MILESTONES.md) for when they arrive.
 - `FERRO_VMM_LOG=debug` makes the VM's run log say more about what the VMM is doing.
 

@@ -108,6 +108,8 @@ pub(crate) struct CpuSlot {
     power_changed: Condvar,
     pub(crate) doorbell: Arc<Doorbell>,
     waker: Mutex<Option<Arc<CpuWaker>>>,
+    /// A saved state to start from instead of reset, for a restored VM.
+    restore: Mutex<Option<Box<state::CpuState>>>,
 }
 
 impl CpuSlot {
@@ -117,6 +119,7 @@ impl CpuSlot {
             power_changed: Condvar::new(),
             doorbell: Arc::new(Doorbell::default()),
             waker: Mutex::new(None),
+            restore: Mutex::new(None),
         }
     }
 
@@ -157,6 +160,12 @@ pub(crate) struct Machine {
     pub(crate) boot: BootLayout,
     stopping: AtomicBool,
     outcome: Mutex<Option<Outcome>>,
+    /// Pausing (see `state`): the flag vCPUs check, who's parked, and what they recorded.
+    pausing: AtomicBool,
+    pause: Mutex<state::PauseState>,
+    pause_changed: Condvar,
+    parked: Vec<Mutex<Option<state::CpuState>>>,
+    paused_counter: Mutex<u64>,
 }
 
 impl Machine {
@@ -185,23 +194,7 @@ impl Machine {
             slot.power_changed.notify_all();
             slot.wake();
         }
-    }
-
-    /// Block until vCPU `index` is turned on, then mark it on. Returns where to start, or
-    /// `None` if the VM is stopping.
-    pub(crate) fn wait_for_power_on(&self, index: usize) -> Option<(u64, u64)> {
-        let slot = &self.cpus[index];
-        let mut power = slot.power();
-        loop {
-            if self.stopping() {
-                return None;
-            }
-            if let Power::Starting { entry, context } = *power {
-                *power = Power::On;
-                return Some((entry, context));
-            }
-            power = slot.power_changed.wait(power).expect("vCPU power lock poisoned");
-        }
+        self.wake_paused();
     }
 
     /// PSCI `CPU_OFF` for vCPU `index`.
@@ -475,6 +468,11 @@ impl<H: Hypervisor> Vm<H> {
             boot,
             stopping: AtomicBool::new(false),
             outcome: Mutex::new(None),
+            pausing: AtomicBool::new(false),
+            pause: Mutex::new(state::PauseState::default()),
+            pause_changed: Condvar::new(),
+            parked: (0..spec.cpus).map(|_| Mutex::new(None)).collect(),
+            paused_counter: Mutex::new(0),
         };
         Ok(Vm { hv, machine: Arc::new(machine) })
     }
@@ -537,6 +535,8 @@ impl<H: Hypervisor> Drop for Vm<H> {
 pub fn run(spec: VmSpec) -> Result<ExitReason> {
     Vm::new(crate::hypervisor::hvf::Hvf::new()?, spec)?.run()
 }
+
+pub(crate) mod state;
 
 #[cfg(test)]
 mod tests;

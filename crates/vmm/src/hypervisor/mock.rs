@@ -106,6 +106,8 @@ pub struct MockState {
     pub writes: Vec<(Reg, u64)>,
     /// System registers.
     pub sys_regs: HashMap<SysReg, u64>,
+    /// SIMD and floating-point registers.
+    pub simd_regs: HashMap<u8, u128>,
     /// The IRQ line, as last set.
     pub irq_pending: bool,
     /// Every value `set_irq_pending` was given, in order.
@@ -205,6 +207,10 @@ impl Hypervisor for MockHypervisor {
         self.counter.load(Ordering::SeqCst)
     }
 
+    fn set_counter(&mut self, value: u64) {
+        self.counter.store(value, Ordering::SeqCst);
+    }
+
     fn counter_frequency(&self) -> u64 {
         24_000_000
     }
@@ -255,6 +261,15 @@ impl Vcpu for MockVcpu {
 
     fn set_sys_reg(&mut self, reg: SysReg, value: u64) -> Result<()> {
         self.state.lock().unwrap().sys_regs.insert(reg, value);
+        Ok(())
+    }
+
+    fn simd_reg(&self, n: u8) -> Result<u128> {
+        Ok(self.state.lock().unwrap().simd_regs.get(&n).copied().unwrap_or(0))
+    }
+
+    fn set_simd_reg(&mut self, n: u8, value: u128) -> Result<()> {
+        self.state.lock().unwrap().simd_regs.insert(n, value);
         Ok(())
     }
 

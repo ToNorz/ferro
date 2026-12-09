@@ -57,6 +57,11 @@ pub enum Error {
         source: io::Error,
     },
 
+    /// A saved state couldn't be written or read back: it's damaged, or it doesn't fit this
+    /// machine.
+    #[error("saved state: {0}")]
+    State(String),
+
     /// The network backend couldn't be started.
     #[error("networking: {0}")]
     Network(String),

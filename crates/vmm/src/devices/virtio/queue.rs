@@ -8,6 +8,7 @@
 use std::sync::atomic::{Ordering, fence};
 
 use crate::memory::GuestMemory;
+use crate::snapshot::{StateReader, StateWriter};
 use crate::{Error, Result};
 
 /// Descriptor flags.
@@ -59,6 +60,29 @@ impl Queue {
             next_avail: 0,
             next_used: 0,
         }
+    }
+
+    /// Save the driver's configuration and the device's position in the rings.
+    pub(crate) fn save(&self, w: &mut StateWriter) {
+        w.u16(self.size);
+        w.bool(self.ready);
+        w.u64(self.desc_table);
+        w.u64(self.avail_ring);
+        w.u64(self.used_ring);
+        w.u16(self.next_avail);
+        w.u16(self.next_used);
+    }
+
+    /// Put back what [`Queue::save`] wrote.
+    pub(crate) fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        self.size = r.u16()?;
+        self.ready = r.bool()?;
+        self.desc_table = r.u64()?;
+        self.avail_ring = r.u64()?;
+        self.used_ring = r.u64()?;
+        self.next_avail = r.u16()?;
+        self.next_used = r.u16()?;
+        Ok(())
     }
 
     /// Back to the state after a device reset.

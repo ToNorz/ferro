@@ -217,6 +217,18 @@ virt board; this machine's layout is that board's, so the firmware needs no chan
 - The vCPU starts at flash address 0 with the device tree at the start of RAM, where
   ArmVirtQemu looks for it. The firmware passes the tree on to the OS it boots.
 
+## Suspend
+
+`vm/state.rs` pauses and saves a VM, and builds one from a saved file. A pause sets a flag
+and kicks every vCPU; each stops at the top of its run loop, records its registers on its
+own thread (Hypervisor.framework allows nothing else) and waits. A vCPU due to start under
+PSCI waits for the pause to end, so it's saved as starting rather than half-started. With
+every vCPU still, `save_state` writes the vCPUs, the GIC, each bus device's
+`MmioDevice::save` (virtio transports pass on to `VirtioDevice::save`), the guest counter,
+and RAM's non-zero chunks. `Vm::restore` builds the machine from the same spec as usual,
+puts all of that back over it, and starts each vCPU from its saved registers instead of
+from reset.
+
 ## Lifecycle
 
 - `Vm::new` maps RAM, loads the kernel and initrd, builds devices, writes the device tree.

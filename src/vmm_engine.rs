@@ -6,7 +6,7 @@
 //! - SIGTERM / SIGINT press the power button, so Linux shuts down cleanly. A second one
 //!   forces the VM off.
 //! - SIGUSR2 forces it off.
-//! - SIGUSR1 (suspend) isn't supported yet, and says so.
+//! - SIGUSR1 suspends the VM to `state.vzvmsave` in the bundle; the next start resumes it.
 //!
 //! When the guest restarts, the VM is rebuilt and booted again in the same process.
 //!
@@ -107,6 +107,10 @@ struct Control {
     shutdown_requested: AtomicBool,
     /// Set by a force stop, so a reset racing with it doesn't boot the VM again.
     stopping: AtomicBool,
+    /// Where a suspended VM is saved.
+    state_path: PathBuf,
+    /// Set once the VM has been saved there and stopped.
+    suspended: AtomicBool,
 }
 
 impl Control {
@@ -124,6 +128,36 @@ impl Control {
         self.with_handle(VmHandle::power_button);
     }
 
+    fn suspend(&self) {
+        status("suspending: saving the VM's state");
+        let mut result = Err(anyhow::anyhow!("the VM isn't running"));
+        self.with_handle(|h| {
+            // Mark it first: once saved, the VM stops, and the run loop must see why.
+            self.suspended.store(true, Ordering::SeqCst);
+            self.stopping.store(true, Ordering::SeqCst);
+            result = h.suspend(&self.state_path).map_err(anyhow::Error::from);
+        });
+        if let Err(e) = result {
+            self.suspended.store(false, Ordering::SeqCst);
+            self.stopping.store(false, Ordering::SeqCst);
+            status(&format!("couldn't suspend: {e:#}"));
+        }
+    }
+
+    /// Pause or resume the running VM, keeping it in memory.
+    fn toggle_pause(&self) {
+        self.with_handle(|h| {
+            if h.is_paused() {
+                h.resume();
+                status("resumed");
+            } else if let Err(e) = h.pause() {
+                status(&format!("couldn't pause: {e:#}"));
+            } else {
+                status("paused");
+            }
+        });
+    }
+
     fn force_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         status("forcing VM off");
@@ -139,7 +173,7 @@ fn start_signal_thread(control: Arc<Control>) -> Result<()> {
             match sig {
                 SIGINT | SIGTERM => control.shutdown(),
                 SIGUSR2 => control.force_stop(),
-                SIGUSR1 => status("the Ferro engine can't suspend VMs yet; shut it down instead"),
+                SIGUSR1 => control.suspend(),
                 _ => {}
             }
         }
@@ -283,11 +317,16 @@ fn firmware(bundle: &Bundle, installer: bool) -> Result<Media> {
 pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) -> Result<()> {
     let lock = bundle.lock()?;
     let cfg = &bundle.config;
+    let state_path = bundle.saved_state_path();
+    let mut resume = false;
     if bundle.has_saved_state() {
-        if !fresh {
+        if fresh {
+            let _ = fs::remove_file(&state_path);
+        } else if is_our_state(&state_path) {
+            resume = true;
+        } else {
             bail!("{} has a saved state from another engine; resume it there, or discard it first", cfg.name);
         }
-        let _ = fs::remove_file(bundle.saved_state_path());
     }
     let boot = Boot::load(&bundle, iso.as_ref())?;
     if let Some((net, library)) = network(cfg)? {
@@ -303,11 +342,11 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     }
 
     log::set_logger(&LOGGER).map(|()| log::set_max_level(log_level())).ok();
-    let control = Arc::new(Control::default());
+    let control = Arc::new(Control { state_path: state_path.clone(), ..Control::default() });
     start_signal_thread(control.clone())?;
     if headless {
         start_stdin_thread(control.clone())?;
-        let result = run_vm(&bundle, &boot, &control, None);
+        let result = run_vm(&bundle, &boot, &control, None, resume);
         drop(lock);
         return result;
     }
@@ -319,7 +358,7 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     let vm_control = control.clone();
     let vm_screen = screen.clone();
     std::thread::Builder::new().name("vm".into()).spawn(move || {
-        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen));
+        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen), resume);
         drop(lock);
         if let Err(e) = result {
             eprintln!("error: {e:#}");
@@ -331,22 +370,33 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
 }
 
 /// Boot the VM, again after every guest restart, until it powers off or is stopped.
-fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen>) -> Result<()> {
+fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen>, resume: bool) -> Result<()> {
     let cfg = &bundle.config;
+    // Resume only the first boot; a guest restart after that boots afresh.
+    let mut resume_from = resume.then(|| control.state_path.clone());
     loop {
-        status(&format!(
-            "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, {}",
-            cfg.name,
-            cfg.cpus,
-            cfg.memory_mib,
-            boot.describe()
-        ));
+        if resume_from.is_some() {
+            status(&format!("resuming {:?} on the Ferro VMM from its saved state", cfg.name));
+        } else {
+            status(&format!(
+                "starting {:?} on the Ferro VMM: {} vCPUs, {} MiB, {}",
+                cfg.name,
+                cfg.cpus,
+                cfg.memory_mib,
+                boot.describe()
+            ));
+        }
         let mut spec = boot.spec(cfg, console(bundle, screen.is_none())?);
         // A fresh NAT for every boot, as a reboot of a real machine would get a new link.
         spec.net = network(cfg)?.map(|(net, _)| net);
         spec.display = screen.clone();
         spec.filesystems = shared_folders(cfg);
-        match boot_once(spec, control)? {
+        let exit = boot_once(spec, control, resume_from.take().as_deref())?;
+        if control.suspended.load(Ordering::SeqCst) {
+            status("suspended; starting it again resumes it");
+            return Ok(());
+        }
+        match exit {
             ExitReason::Reset if !control.stopping.load(Ordering::SeqCst) => {
                 status("the guest restarted");
                 control.shutdown_requested.store(false, Ordering::SeqCst);
@@ -366,9 +416,19 @@ fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen
 /// Build the VM and run it until it powers off, resets or is stopped. The
 /// Hypervisor.framework VM is destroyed on return, so a reset can create a fresh one.
 #[cfg(target_arch = "aarch64")]
-fn boot_once(spec: VmSpec, control: &Control) -> Result<ExitReason> {
+fn boot_once(spec: VmSpec, control: &Control, resume: Option<&std::path::Path>) -> Result<ExitReason> {
     let hv = ferro_vmm::hypervisor::hvf::Hvf::new().context("starting Hypervisor.framework")?;
-    let vm = ferro_vmm::Vm::new(hv, spec).context("building the VM")?;
+    let vm = match resume {
+        Some(path) => {
+            let vm = ferro_vmm::Vm::restore(hv, spec, path).context(
+                "resuming the saved state (if the VM's settings changed since it was suspended, discard the saved state)",
+            )?;
+            // It's running from it now; a later suspend writes a new one.
+            let _ = fs::remove_file(path);
+            vm
+        }
+        None => ferro_vmm::Vm::new(hv, spec).context("building the VM")?,
+    };
     *control.handle.lock().expect("VM handle lock poisoned") = Some(vm.handle());
     let exit = vm.run();
     *control.handle.lock().expect("VM handle lock poisoned") = None;
@@ -376,8 +436,16 @@ fn boot_once(spec: VmSpec, control: &Control) -> Result<ExitReason> {
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-fn boot_once(_spec: VmSpec, _control: &Control) -> Result<ExitReason> {
+fn boot_once(_spec: VmSpec, _control: &Control, _resume: Option<&std::path::Path>) -> Result<ExitReason> {
     bail!("the Ferro engine needs an Apple Silicon Mac")
+}
+
+/// Whether the saved state at `path` is the Ferro engine's, rather than another engine's.
+fn is_our_state(path: &std::path::Path) -> bool {
+    let mut header = [0u8; 16];
+    File::open(path)
+        .and_then(|mut f| f.read(&mut header))
+        .is_ok_and(|n| ferro_vmm::snapshot::is_state_file(&header[..n]))
 }
 
 /// `FERRO_VMM_LOG=debug` (or `trace`, `warn`, …) shows more or less of what the VMM does.

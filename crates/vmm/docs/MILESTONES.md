@@ -13,8 +13,8 @@ its own commit.
 | M5 | Display and input in a window (virtio-gpu 2D, virtio-input) | ✅ Done |
 | M6 | Shared folders (virtio-fs) | ✅ Done |
 | M7 | Firmware boot: UEFI, so installer ISOs boot | ✅ Done |
-| M8 | Suspend to disk and snapshots | ⏳ Next |
-| M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | Planned |
+| M8 | Suspend to disk and snapshots | ✅ Done |
+| M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | ⏳ Next |
 | M10 | Audio, clipboard, nested virtualization, 3D graphics | Planned |
 
 ## M0: scaffold ✅
@@ -139,10 +139,27 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 - Not yet: a keyboard in the firmware and GRUB (EDK2 drives USB keyboards, not virtio
   ones, so menus take input from the serial console), and Secure Boot (M9).
 
-## M8: suspend and snapshots
+## M8: suspend and snapshots ✅
 
-- Pause every vCPU, save registers, GIC and device state and guest RAM to the bundle,
-  and restore them, the same way the other engines support **Suspend**.
+- `VmHandle::pause`, `resume`, `save_state` and `suspend`, and `Vm::restore`. Pausing
+  stops every vCPU at the top of its run loop, where its own thread records its registers
+  (general, FP/SIMD, and the EL0/EL1 system registers Hypervisor.framework exposes); vCPUs
+  that are off or not yet started keep their power state, and wait out the pause.
+- A versioned state file (`snapshot`): vCPUs, the GIC, every device by bus address with a
+  kind tag (a VM whose devices changed since is refused, not misread), the guest counter,
+  and RAM without its zero chunks. Saving writes a temporary file and renames it.
+- Device state for the GIC, PL011, PL031, PL061, flash, `fw_cfg` (and ramfb through it),
+  virtio transports and queues, the GPU (resources and scanout), input, and the
+  shared-folder server, which looks its nodes up again and reopens the guest's files.
+- The guest's virtual counter carries on from where it was saved, so its timers don't
+  jump. Its wall clock (the PL031) follows the host's, as a real machine's would.
+- The Ferro engine suspends on SIGUSR1 (the app's **Suspend**) to `state.vzvmsave`, as
+  the other engines do, so snapshots of a suspended VM keep its session; the next start
+  resumes it. The window gains **Pause** and **Suspend to Disk**.
+- Not saved: network connections (the NAT starts afresh; the guest keeps its address) and
+  input or frames in flight.
+- Tested on the installed Alpine: suspended mid-session and resumed into the same shell,
+  in a window (the screen comes back as it was) and with networking.
 
 ## M9: Windows on ARM
 

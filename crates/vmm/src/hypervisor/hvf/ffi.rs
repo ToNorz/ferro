@@ -88,6 +88,10 @@ unsafe extern "C" {
     pub fn hv_vcpu_set_reg(vcpu: hv_vcpu_t, reg: hv_reg_t, value: u64) -> hv_return_t;
     pub fn hv_vcpu_get_sys_reg(vcpu: hv_vcpu_t, reg: hv_sys_reg_t, value: *mut u64) -> hv_return_t;
     pub fn hv_vcpu_set_sys_reg(vcpu: hv_vcpu_t, reg: hv_sys_reg_t, value: u64) -> hv_return_t;
+    pub fn hv_vcpu_get_simd_fp_reg(vcpu: hv_vcpu_t, reg: u32, value: *mut u128) -> hv_return_t;
+    /// `hv_vcpu_set_simd_fp_reg`, with its 128-bit vector argument passed by pointer: see
+    /// the shim below.
+    pub fn ferro_hv_vcpu_set_simd_fp_reg(vcpu: hv_vcpu_t, reg: u32, value: *const u128) -> hv_return_t;
     pub fn hv_vcpu_set_pending_interrupt(vcpu: hv_vcpu_t, kind: hv_interrupt_type_t, pending: bool) -> hv_return_t;
     pub fn hv_vcpu_set_vtimer_mask(vcpu: hv_vcpu_t, vtimer_is_masked: bool) -> hv_return_t;
     pub fn hv_vcpu_set_vtimer_offset(vcpu: hv_vcpu_t, vtimer_offset: u64) -> hv_return_t;
@@ -123,3 +127,15 @@ pub fn return_name(ret: hv_return_t) -> String {
         other => format!("error {:#x}", other as u32),
     }
 }
+
+// `hv_vcpu_set_simd_fp_reg` takes its value as a 128-bit vector, which the AArch64 calling
+// convention passes in `q0`, and stable Rust can't pass vector types through FFI. This shim
+// takes a pointer to the value in `x2` instead, loads it into `q0`, and tail-calls the
+// framework with `x0` (the vCPU) and `w1` (the register) untouched.
+std::arch::global_asm!(
+    ".globl _ferro_hv_vcpu_set_simd_fp_reg",
+    ".p2align 2",
+    "_ferro_hv_vcpu_set_simd_fp_reg:",
+    "    ldr q0, [x2]",
+    "    b _hv_vcpu_set_simd_fp_reg",
+);

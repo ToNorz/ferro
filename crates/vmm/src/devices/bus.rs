@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::snapshot::{StateReader, StateWriter};
 use crate::{Error, Result};
 
 /// A device with memory-mapped registers.
@@ -14,6 +15,15 @@ pub trait MmioDevice: Send {
     fn read(&mut self, offset: u64, data: &mut [u8]);
     /// Handle a store of `data` at `offset`.
     fn write(&mut self, offset: u64, data: &[u8]);
+
+    /// Save the device's state, for suspend. Stateless devices save nothing.
+    fn save(&self, _w: &mut StateWriter) {}
+
+    /// Put back state [`MmioDevice::save`] wrote. The device was just built for the same
+    /// machine, so its configuration matches.
+    fn restore(&mut self, _r: &mut StateReader) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// A shared device on the bus.
@@ -36,6 +46,11 @@ impl MmioBus {
     /// An empty bus.
     pub fn new() -> MmioBus {
         MmioBus::default()
+    }
+
+    /// Every device and its base address, in address order.
+    pub(crate) fn devices(&self) -> impl Iterator<Item = (u64, &SharedDevice)> {
+        self.regions.iter().map(|r| (r.base, &r.device))
     }
 
     /// Put `device` at `[base, base + size)`.

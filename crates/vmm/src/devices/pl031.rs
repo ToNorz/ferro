@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::bus::MmioDevice;
 use super::{read_le, write_le};
+use crate::Result;
+use crate::snapshot::{StateReader, StateWriter};
 
 mod reg {
     pub const DR: u64 = 0x000;
@@ -76,6 +78,23 @@ impl MmioDevice for Pl031 {
             reg::IMSC => self.mask = value & 1,
             _ => {}
         }
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.str("pl031");
+        w.i64(self.offset);
+        w.u32(self.match_value);
+        w.u32(self.mask);
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        r.expect_tag("pl031")?;
+        // The offset is from the host's clock, so the guest's time keeps going while it's
+        // suspended, as a real machine's clock would.
+        self.offset = r.i64()?;
+        self.match_value = r.u32()?;
+        self.mask = r.u32()?;
+        Ok(())
     }
 }
 

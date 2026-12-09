@@ -391,6 +391,16 @@ define_class!(
         fn action_force_stop(&self, _sender: Option<&AnyObject>) {
             self.ivars().control.force_stop();
         }
+
+        #[unsafe(method(ferroTogglePause:))]
+        fn action_toggle_pause(&self, _sender: Option<&AnyObject>) {
+            self.ivars().control.toggle_pause();
+        }
+
+        #[unsafe(method(ferroSuspend:))]
+        fn action_suspend(&self, _sender: Option<&AnyObject>) {
+            self.suspend();
+        }
     }
 );
 
@@ -461,12 +471,23 @@ impl Controller {
         alert.setMessageText(&ns_str(&format!("{} is still running", self.ivars().name)));
         alert.setInformativeText(&ns_str("Shutting down asks the guest to power off cleanly."));
         alert.addButtonWithTitle(&ns_str("Shut Down"));
+        alert.addButtonWithTitle(&ns_str("Suspend"));
         alert.addButtonWithTitle(&ns_str("Force Stop"));
         alert.addButtonWithTitle(&ns_str("Cancel"));
         match alert.runModal() - NSAlertFirstButtonReturn {
             0 => self.ivars().control.shutdown(),
-            1 => self.ivars().control.force_stop(),
+            1 => self.suspend(),
+            2 => self.ivars().control.force_stop(),
             _ => {}
+        }
+    }
+
+    /// Save the VM to disk, off the main thread so the window stays responsive. The app
+    /// quits once the VM has stopped.
+    fn suspend(&self) {
+        let control = self.ivars().control.clone();
+        if let Err(e) = std::thread::Builder::new().name("suspend".into()).spawn(move || control.suspend()) {
+            status(&format!("couldn't suspend: {e}"));
         }
     }
 
@@ -511,6 +532,9 @@ impl Controller {
         main.addItem(&submenu(
             "Machine",
             vec![
+                item("Pause", Some(sel!(ferroTogglePause:)), "p", cmd_opt, true),
+                item("Suspend to Disk", Some(sel!(ferroSuspend:)), "z", cmd_opt, true),
+                NSMenuItem::separatorItem(mtm),
                 item("Shut Down", Some(sel!(ferroShutdown:)), "s", cmd_opt, true),
                 item("Force Stop", Some(sel!(ferroForceStop:)), ".", cmd_opt, true),
             ],

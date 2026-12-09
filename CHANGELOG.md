@@ -14,7 +14,10 @@ out under **Changed**.
   in Rust on Hypervisor.framework (`crates/vmm`, the `ferro-vmm` crate): a userspace GICv3,
   the virtual timer, PSCI, a PL011 serial console, a PL031 clock, virtio block and entropy
   devices and a power button, described to the guest with a device tree. Pick **Ferro**
-  under *Boot ▸ Engine* for an ARM64 Linux VM. No suspend yet.
+  under *Boot ▸ Engine* for an ARM64 Linux VM.
+- **Suspend on the Ferro engine.** **Suspend** saves a running Ferro-engine VM to disk and
+  starting it again resumes it, as on the other engines, so snapshots keep its session too.
+  Its window has **Pause** and **Suspend to Disk** in the Machine menu.
 - **UEFI boot on the Ferro engine.** Ferro-engine VMs boot installer ISOs and installed
   systems through UEFI firmware, as on the other engines, with the boot logo and menus on
   screen. Choosing a kernel to boot directly is now optional.
