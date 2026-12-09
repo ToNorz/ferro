@@ -39,6 +39,9 @@ pub struct VmSpec {
     pub display: Option<Screen>,
     /// Shared folders: filesystems the guest mounts with `mount -t virtiofs <tag> <dir>`.
     pub filesystems: Vec<FsSpec>,
+    /// With a display: give the guest its keyboard and tablet as USB devices on an XHCI
+    /// controller (which firmware and Windows drive) rather than virtio-input.
+    pub usb_input: bool,
 }
 
 /// A disk backed by a raw image file.
@@ -124,7 +127,7 @@ impl VmSpec {
             + self.entropy as usize
             + self.net.is_some() as usize
             + self.filesystems.len()
-            + 3 * self.display.is_some() as usize
+            + self.display.as_ref().map_or(0, |_| if self.usb_input { 1 } else { 3 })
     }
 
     /// Check the spec against the hypervisor's limits before building anything.
@@ -186,6 +189,7 @@ pub(crate) mod tests {
             net: None,
             display: None,
             filesystems: Vec::new(),
+            usb_input: false,
         }
     }
 

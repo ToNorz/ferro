@@ -182,8 +182,17 @@ Done in stages, each tested before the next:
   `pci8086,5845` boot path). The Ferro engine puts the system disk on NVMe for Windows,
   or with `FERRO_VMM_NVME=1`. Tested with EDK2 (boots the installed Alpine's GRUB from
   NVMe) and Linux's own NVMe driver (mount, 64 MiB written and read back, interrupts).
-- 9c, USB: an XHCI controller with a HID keyboard and tablet (which EDK2 drives too, so
-  firmware menus get a keyboard) and USB storage for the installer ISO.
+- **9c, USB: keyboard and tablet ✅**: `devices::xhci` is an XHCI controller on PCIe with
+  USB 2.0 ports: command, transfer and event rings, device and endpoint contexts (enable
+  slot, address device, configure and evaluate, reset and stop endpoint, set dequeue),
+  port reset and change events, control transfers and transfer descriptors on bulk and
+  interrupt endpoints, and INTx. `devices::usb` has the device interface and HID devices:
+  a boot keyboard and an absolute tablet, fed by `VmHandle`. `VmSpec::usb_input` uses them
+  instead of virtio-input; the Ferro engine does for firmware-booted VMs, since EDK2 drives
+  USB keyboards. Tested: EDK2 enumerates both and takes typing in its Shell, and Linux takes
+  typing on its console. Quirk found: with a display and no `bootorder`, EDK2 waits at its
+  logo; the engine always gives one.
+- 9c, USB storage: mass storage (bulk-only transport, SCSI) for the installer ISO.
 - 9d, Windows: interrupt delivery as Windows wants it (MSI, likely through a GIC ITS), and
   whatever the installer turns up. TPM 2.0 and Secure Boot last: Ferro's setup disk
   already gets the Windows 11 installer past those checks.

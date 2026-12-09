@@ -22,6 +22,7 @@ use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
 use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
 use crate::devices::ramfb::{self, Ramfb};
+use crate::devices::usb::{Hid, HidInput, HidKind, UsbDevice};
 use crate::devices::virtio::block::Block;
 use crate::devices::virtio::fs::Fs;
 use crate::devices::virtio::gpu::Gpu;
@@ -29,6 +30,7 @@ use crate::devices::virtio::input::{self, Input, InputEvent, InputEvents, Kind a
 use crate::devices::virtio::net::{Net, NetRx};
 use crate::devices::virtio::rng::Rng;
 use crate::devices::virtio::{DeviceWaker, MmioTransport, VirtioDevice};
+use crate::devices::xhci::{SharedXhci, Xhci};
 use crate::display::MouseButton;
 use crate::hypervisor::{Hypervisor, Kick};
 use crate::layout::{self, spi, spi_intid};
@@ -155,6 +157,8 @@ pub(crate) struct Machine {
     pub(crate) gpio: Arc<Mutex<Pl061>>,
     keyboard: Option<Arc<InputEvents>>,
     tablet: Option<Arc<InputEvents>>,
+    /// The USB keyboard and tablet, when input is USB.
+    usb_hid: Option<(HidInput, HidInput)>,
     /// The firmware's framebuffer and the screen it's copied onto.
     ramfb: Option<(Arc<Ramfb>, crate::display::Screen)>,
     pub(crate) cpus: Vec<CpuSlot>,
@@ -275,6 +279,11 @@ impl VmHandle {
     /// Press (`pressed`) or release a key on the guest's keyboard. `code` is a Linux key
     /// code (`KEY_*` in `linux/input-event-codes.h`). Does nothing without a display.
     pub fn key(&self, code: u16, pressed: bool) {
+        if let Some((kbd, _)) = &self.machine.usb_hid
+            && let Some(usage) = crate::devices::usb::hid_usage(code)
+        {
+            kbd.key(usage, pressed);
+        }
         if let Some(kbd) = &self.machine.keyboard {
             kbd.send(&[InputEvent { kind: input::code::EV_KEY, code, value: pressed as u32 }]);
         }
@@ -283,6 +292,9 @@ impl VmHandle {
     /// Move the guest's pointer to (`x`, `y`), each from 0 to [`crate::display::POINTER_MAX`]
     /// across the screen.
     pub fn mouse_move(&self, x: u32, y: u32) {
+        if let Some((_, tablet)) = &self.machine.usb_hid {
+            tablet.move_to(x.min(0x7fff) as u16, y.min(0x7fff) as u16);
+        }
         if let Some(tablet) = &self.machine.tablet {
             let max = crate::display::POINTER_MAX;
             tablet.send(&[
@@ -294,6 +306,14 @@ impl VmHandle {
 
     /// Press or release a mouse button.
     pub fn mouse_button(&self, button: MouseButton, pressed: bool) {
+        if let Some((_, tablet)) = &self.machine.usb_hid {
+            let n = match button {
+                MouseButton::Left => 0,
+                MouseButton::Right => 1,
+                MouseButton::Middle => 2,
+            };
+            tablet.button(n, pressed);
+        }
         if let Some(tablet) = &self.machine.tablet {
             let code = match button {
                 MouseButton::Left => input::code::BTN_LEFT,
@@ -306,6 +326,11 @@ impl VmHandle {
 
     /// Turn the wheel: `dy` notches up (positive) or down, `dx` right (positive) or left.
     pub fn scroll(&self, dx: i32, dy: i32) {
+        if let Some((_, tablet)) = &self.machine.usb_hid
+            && dy != 0
+        {
+            tablet.wheel(dy);
+        }
         if let Some(tablet) = &self.machine.tablet {
             let mut events = Vec::new();
             if dy != 0 {
@@ -370,7 +395,12 @@ impl<H: Hypervisor> Vm<H> {
                         BootDevice::Nvme(i) => fw_cfg::BootPath::Nvme(i),
                     })
                     .collect();
-                let mut files = vec![fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&paths))];
+                // No boot order at all rather than an empty one: given an empty one, EDK2
+                // connects only the devices it lists, which is none, and has nothing to boot.
+                let mut files = Vec::new();
+                if !paths.is_empty() {
+                    files.push(fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&paths)));
+                }
                 if firmware.acpi {
                     let tables = acpi::build(&acpi::Machine { cpus: spec.cpus, virtio_slots: spec.virtio_count() });
                     files.push(fw_cfg::File::read_only(acpi::TABLES_FILE, tables.tables));
@@ -411,6 +441,29 @@ impl<H: Hypervisor> Vm<H> {
         let pci = Arc::new(Mutex::new(PciBus::default()));
         bus.insert(layout::PCIE_ECAM_BASE, layout::PCIE_ECAM_SIZE, Arc::new(Mutex::new(EcamHost(pci.clone()))))?;
         bus.insert(layout::PCIE_MMIO_BASE, layout::PCIE_MMIO_SIZE, Arc::new(Mutex::new(PciMmioWindow(pci.clone()))))?;
+        let mut usb_hid = None;
+        if spec.display.is_some() && spec.usb_input {
+            let (kbd, tablet) = (HidInput::default(), HidInput::default());
+            let devices: Vec<Box<dyn UsbDevice>> = vec![
+                Box::new(Hid::new(HidKind::Keyboard, kbd.clone())),
+                Box::new(Hid::new(HidKind::Tablet, tablet.clone())),
+            ];
+            let xhci = Arc::new(Mutex::new(Xhci::new(devices, memory.clone())));
+            for input in [&kbd, &tablet] {
+                // New input: retry the transfers that were waiting for it. Weak, so the
+                // window's handle doesn't keep the controller alive.
+                let weak = Arc::downgrade(&xhci);
+                *input.wake.lock().expect("HID wake lock poisoned") = Some(Box::new(move || {
+                    if let Some(x) = weak.upgrade() {
+                        x.lock().expect("xhci lock poisoned").poll();
+                    }
+                }));
+            }
+            let mut pci = pci.lock().expect("PCI lock poisoned");
+            let irq = irq(pci::intx_spi(pci.next_slot()));
+            pci.add(Box::new(SharedXhci(xhci)), irq);
+            usb_hid = Some((kbd, tablet));
+        }
         for (i, disk) in spec.nvme.iter().enumerate() {
             let nvme = Nvme::open(&disk.path, disk.read_only, &format!("FERRO{i:04}"), memory.clone())?;
             let mut pci = pci.lock().expect("PCI lock poisoned");
@@ -442,6 +495,8 @@ impl<H: Hypervisor> Vm<H> {
         let (mut keyboard, mut tablet) = (None, None);
         if let Some(screen) = &spec.display {
             virtio.push((Box::new(Gpu::new(screen.clone())), Some(screen.waker().clone())));
+        }
+        if spec.display.is_some() && !spec.usb_input {
             for (kind, slot) in [(InputKind::Keyboard, &mut keyboard), (InputKind::Tablet, &mut tablet)] {
                 let events = Arc::new(InputEvents::default());
                 let waker = events.waker.clone();
@@ -486,6 +541,7 @@ impl<H: Hypervisor> Vm<H> {
             gpio,
             keyboard,
             tablet,
+            usb_hid,
             ramfb: ramfb_display,
             cpus,
             boot,

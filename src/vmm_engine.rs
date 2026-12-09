@@ -291,6 +291,9 @@ impl Boot {
             net: None,
             display: None,
             filesystems: Vec::new(),
+            // Firmware drives USB keyboards (not virtio ones), so firmware-booted VMs get
+            // USB input: the boot menus take keys, and Linux and Windows drive it too.
+            usb_input: matches!(self.media, Media::Firmware { .. }),
         }
     }
 }

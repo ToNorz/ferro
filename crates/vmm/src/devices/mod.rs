@@ -11,7 +11,9 @@ pub mod pl011;
 pub mod pl031;
 pub mod pl061;
 pub mod ramfb;
+pub mod usb;
 pub mod virtio;
+pub mod xhci;
 
 /// The little-endian value of a 1 to 8 byte register access.
 pub(crate) fn read_le(data: &[u8]) -> u64 {
