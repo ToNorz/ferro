@@ -172,8 +172,16 @@ Done in stages, each tested before the next:
   `FirmwareSpec::acpi` turns them on; the Ferro engine does for Windows guests, or any guest
   with `FERRO_VMM_ACPI=1`. Tested by booting the installed Alpine with ACPI and no device
   tree.
-- 9b, PCI devices and NVMe: a PCI endpoint model (config space, BARs the firmware
-  assigns, INTx), then an NVMe controller, which Windows drives with its own driver.
+- **9b, PCI devices and NVMe ✅**: `devices::pci` routes ECAM to each device's type 0
+  configuration header (IDs, class, command, BARs sized and placed by the firmware or
+  Linux), and one bus region over the PCIe memory window forwards accesses to whichever
+  BAR holds them, so BARs can move. INTx is swizzled onto four SPIs. `devices::nvme` is an
+  NVMe 1.4 controller: admin and I/O queue pairs, PRP lists, Identify, queue
+  creation, Read, Write and Flush, phase-tagged completions and INTx. `VmSpec::nvme`
+  adds NVMe disks, and `FirmwareSpec::boot_order` can name them (EDK2's
+  `pci8086,5845` boot path). The Ferro engine puts the system disk on NVMe for Windows,
+  or with `FERRO_VMM_NVME=1`. Tested with EDK2 (boots the installed Alpine's GRUB from
+  NVMe) and Linux's own NVMe driver (mount, 64 MiB written and read back, interrupts).
 - 9c, USB: an XHCI controller with a HID keyboard and tablet (which EDK2 drives too, so
   firmware menus get a keyboard) and USB storage for the installer ISO.
 - 9d, Windows: interrupt delivery as Windows wants it (MSI, likely through a GIC ITS), and

@@ -45,7 +45,9 @@ mod vcpu;
 mod vm;
 
 pub use error::{Error, Result};
-pub use spec::{Boot, ConsoleSpec, DiskSpec, FirmwareSpec, KernelSpec, MAX_MEMORY_MIB, MIN_MEMORY_MIB, VmSpec};
+pub use spec::{
+    Boot, BootDevice, ConsoleSpec, DiskSpec, FirmwareSpec, KernelSpec, MAX_MEMORY_MIB, MIN_MEMORY_MIB, VmSpec,
+};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use vm::run;
 pub use vm::{ExitReason, Vm, VmHandle};

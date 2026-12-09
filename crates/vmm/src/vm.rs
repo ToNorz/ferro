@@ -15,7 +15,8 @@ use crate::devices::bus::MmioBus;
 use crate::devices::fw_cfg::{self, FwCfg};
 use crate::devices::gic::{Gic, GicDistributor, GicRedistributors};
 use crate::devices::irq::IrqLine;
-use crate::devices::pci::EcamHost;
+use crate::devices::nvme::Nvme;
+use crate::devices::pci::{self, EcamHost, PciBus, PciMmioWindow};
 use crate::devices::pflash::Pflash;
 use crate::devices::pl011::Pl011;
 use crate::devices::pl031::Pl031;
@@ -32,7 +33,7 @@ use crate::display::MouseButton;
 use crate::hypervisor::{Hypervisor, Kick};
 use crate::layout::{self, spi, spi_intid};
 use crate::memory::GuestMemory;
-use crate::spec::{Boot, VmSpec};
+use crate::spec::{Boot, BootDevice, VmSpec};
 use crate::{Result, entropy, vcpu};
 
 /// Why a VM stopped running.
@@ -359,9 +360,17 @@ impl<H: Hypervisor> Vm<H> {
                     let (base, size) = bank.range();
                     bus.insert(base, size, Arc::new(Mutex::new(bank)))?;
                 }
-                // Disks take the first virtio slots, in order.
-                let bases: Vec<u64> = firmware.boot_order.iter().map(|&disk| layout::virtio_mmio_base(disk)).collect();
-                let mut files = vec![fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&bases))];
+                // Virtio disks take the first virtio slots, in order; NVMe disks the first PCI
+                // slots.
+                let paths: Vec<fw_cfg::BootPath> = firmware
+                    .boot_order
+                    .iter()
+                    .map(|d| match *d {
+                        BootDevice::Virtio(i) => fw_cfg::BootPath::VirtioMmio(layout::virtio_mmio_base(i)),
+                        BootDevice::Nvme(i) => fw_cfg::BootPath::Nvme(i),
+                    })
+                    .collect();
+                let mut files = vec![fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&paths))];
                 if firmware.acpi {
                     let tables = acpi::build(&acpi::Machine { cpus: spec.cpus, virtio_slots: spec.virtio_count() });
                     files.push(fw_cfg::File::read_only(acpi::TABLES_FILE, tables.tables));
@@ -399,7 +408,15 @@ impl<H: Hypervisor> Vm<H> {
         bus.insert(layout::GIC_REDIST_BASE, redist_size, Arc::new(Mutex::new(GicRedistributors(gic.clone()))))?;
         bus.insert(layout::UART_BASE, layout::PRIMECELL_SIZE, uart.clone())?;
         bus.insert(layout::RTC_BASE, layout::PRIMECELL_SIZE, Arc::new(Mutex::new(Pl031::new())))?;
-        bus.insert(layout::PCIE_ECAM_BASE, layout::PCIE_ECAM_SIZE, Arc::new(Mutex::new(EcamHost)))?;
+        let pci = Arc::new(Mutex::new(PciBus::default()));
+        bus.insert(layout::PCIE_ECAM_BASE, layout::PCIE_ECAM_SIZE, Arc::new(Mutex::new(EcamHost(pci.clone()))))?;
+        bus.insert(layout::PCIE_MMIO_BASE, layout::PCIE_MMIO_SIZE, Arc::new(Mutex::new(PciMmioWindow(pci.clone()))))?;
+        for (i, disk) in spec.nvme.iter().enumerate() {
+            let nvme = Nvme::open(&disk.path, disk.read_only, &format!("FERRO{i:04}"), memory.clone())?;
+            let mut pci = pci.lock().expect("PCI lock poisoned");
+            let irq = irq(pci::intx_spi(pci.next_slot()));
+            pci.add(Box::new(nvme), irq);
+        }
         let gpio = Arc::new(Mutex::new(Pl061::new(irq(spi::GPIO))));
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 

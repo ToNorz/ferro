@@ -4,6 +4,7 @@ pub mod bus;
 pub mod fw_cfg;
 pub mod gic;
 pub mod irq;
+pub mod nvme;
 pub mod pci;
 pub mod pflash;
 pub mod pl011;

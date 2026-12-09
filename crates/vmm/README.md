@@ -56,6 +56,7 @@ let spec = VmSpec {
         cmdline: "console=ttyAMA0 root=/dev/vda rw".into(),
     }),
     disks: vec![DiskSpec { path: "disk.img".into(), read_only: false }],
+    nvme: Vec::new(),
     console: ConsoleSpec::new(std::io::stdout()),
     entropy: true,
     net: None,
@@ -112,7 +113,8 @@ src/
     pflash.rs           CFI flash for firmware code and variables
     fw_cfg.rs           QEMU's firmware configuration interface: boot order, ramfb
     ramfb.rs            the firmware's framebuffer
-    pci.rs              PCIe host bridge (ECAM)
+    pci.rs              PCIe host bridge (ECAM), device configuration space and BARs
+    nvme.rs             NVMe controller
     virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy
   net/                network backends: user-mode NAT through libslirp
   display.rs          the guest's screen and input events, for the host's window

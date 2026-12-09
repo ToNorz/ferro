@@ -32,6 +32,7 @@ fn main() -> ferro_vmm::Result<()> {
             cmdline: format!("{cmdline} console=ttyAMA0"),
         }),
         disks: Vec::new(),
+        nvme: Vec::new(),
         console: ConsoleSpec::new(std::io::stdout()),
         entropy: true,
         net: None,

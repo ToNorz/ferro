@@ -25,6 +25,9 @@ pub struct VmSpec {
     pub boot: Boot,
     /// Disks, in the order the guest sees them: the first is `/dev/vda`.
     pub disks: Vec<DiskSpec>,
+    /// NVMe disks, each its own controller on PCIe (what Windows drives without extra
+    /// drivers).
+    pub nvme: Vec<DiskSpec>,
     /// Where the serial console's output goes.
     pub console: ConsoleSpec,
     /// Whether to give the guest a virtio entropy source.
@@ -64,13 +67,21 @@ pub struct FirmwareSpec {
     /// The file holding the firmware's variables. It's created if missing, and grown to
     /// 64 MiB of erased flash; start it from QEMU's `edk2-arm-vars.fd` or let it be blank.
     pub vars: PathBuf,
-    /// The disks to boot from, in order, as indices into [`VmSpec::disks`]: an installer
-    /// ISO first, say, then the system disk. The firmware tries these before its other boot
-    /// options, which it keeps.
-    pub boot_order: Vec<usize>,
+    /// The disks to boot from, in order: an installer ISO first, say, then the system disk.
+    /// The firmware tries these before its other boot options, which it keeps.
+    pub boot_order: Vec<BootDevice>,
     /// Describe the machine to the firmware and the OS with ACPI tables rather than a
     /// device tree. Windows needs them; Linux uses them if given.
     pub acpi: bool,
+}
+
+/// A disk to boot from, for [`FirmwareSpec::boot_order`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootDevice {
+    /// A virtio disk, by index into [`VmSpec::disks`].
+    Virtio(usize),
+    /// An NVMe disk, by index into [`VmSpec::nvme`].
+    Nvme(usize),
 }
 
 /// A Linux kernel to boot directly.
@@ -133,9 +144,12 @@ impl VmSpec {
             return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
         }
         if let Boot::Firmware(fw) = &self.boot
-            && let Some(&bad) = fw.boot_order.iter().find(|&&i| i >= self.disks.len())
+            && let Some(bad) = fw.boot_order.iter().find(|d| match d {
+                BootDevice::Virtio(i) => *i >= self.disks.len(),
+                BootDevice::Nvme(i) => *i >= self.nvme.len(),
+            })
         {
-            return Err(Error::Config(format!("boot order names disk {bad}, but there are {}", self.disks.len())));
+            return Err(Error::Config(format!("the boot order names {bad:?}, which the VM doesn't have")));
         }
         for fs in &self.filesystems {
             if fs.tag.is_empty() || fs.tag.len() > MAX_TAG_LEN {
@@ -166,6 +180,7 @@ pub(crate) mod tests {
                 cmdline: "console=ttyAMA0".into(),
             }),
             disks: Vec::new(),
+            nvme: Vec::new(),
             console: ConsoleSpec::discard(),
             entropy: false,
             net: None,

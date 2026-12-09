@@ -236,11 +236,27 @@ impl MmioDevice for FwCfg {
     }
 }
 
-/// The `bootorder` file for virtio-blk disks at virtio-mmio `bases`, in boot order: one
-/// OpenFirmware path per line, as QEMU writes them and EDK2's `QemuBootOrderLib` reads
-/// them (`/virtio-mmio@<base>/disk@0,0`), ending in a NUL, without which EDK2 ignores it.
-pub fn boot_order(bases: &[u64]) -> Vec<u8> {
-    let mut order = bases.iter().map(|b| format!("/virtio-mmio@{b:016x}/disk@0,0\n")).collect::<String>().into_bytes();
+/// A disk in the `bootorder` file.
+pub enum BootPath {
+    /// A virtio-blk disk at this virtio-mmio base address.
+    VirtioMmio(u64),
+    /// An NVMe controller in this PCI slot of bus 0, namespace 1.
+    Nvme(usize),
+}
+
+/// The `bootorder` file: one OpenFirmware path per line, as QEMU writes them and EDK2's
+/// `QemuBootOrderLib` reads them (`/virtio-mmio@<base>/disk@0,0`, and for NVMe the
+/// `/pci@i0cf8/pci8086,5845@<slot>/namespace@1,0` EDK2 matches by name), ending in a NUL,
+/// without which EDK2 ignores it.
+pub fn boot_order(paths: &[BootPath]) -> Vec<u8> {
+    let mut order = paths
+        .iter()
+        .map(|p| match p {
+            BootPath::VirtioMmio(base) => format!("/virtio-mmio@{base:016x}/disk@0,0\n"),
+            BootPath::Nvme(slot) => format!("/pci@i0cf8/pci8086,5845@{slot:x}/namespace@1,0\n"),
+        })
+        .collect::<String>()
+        .into_bytes();
     order.push(0);
     order
 }
@@ -285,8 +301,8 @@ mod tests {
 
     #[test]
     fn serves_the_signature_features_and_files() {
-        let order = boot_order(&[0xa00_0200, 0xa00_0000]);
-        assert_eq!(order, b"/virtio-mmio@000000000a000200/disk@0,0\n/virtio-mmio@000000000a000000/disk@0,0\n\0");
+        let order = boot_order(&[BootPath::VirtioMmio(0xa00_0200), BootPath::Nvme(1)]);
+        assert_eq!(order, b"/virtio-mmio@000000000a000200/disk@0,0\n/pci@i0cf8/pci8086,5845@1/namespace@1,0\n\0");
         let (mut f, _) = device(vec![File::read_only("bootorder", order.clone())]);
         select(&mut f, key::SIGNATURE);
         assert_eq!(read(&mut f, 4), b"QEMU");

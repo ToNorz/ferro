@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail};
 use ferro_vmm::display::Screen;
 use ferro_vmm::fs::{FsSpec, SharedDir};
 use ferro_vmm::net::{NetSpec, Slirp};
-use ferro_vmm::{ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
+use ferro_vmm::{BootDevice, ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
 
 use crate::bundle::Bundle;
 use crate::config::{NetworkMode, VmConfig};
@@ -262,6 +262,11 @@ impl Boot {
     }
 
     fn spec(&self, cfg: &VmConfig, console: ConsoleSpec) -> VmSpec {
+        // The system disk goes on NVMe for guests that need it; installer ISOs stay virtio.
+        let (mut disks, mut nvme) = (self.disks.clone(), Vec::new());
+        if wants_nvme(cfg) && !disks.is_empty() {
+            nvme.push(disks.remove(0));
+        }
         let boot = match &self.media {
             Media::Kernel { image, initrd, cmdline } => ferro_vmm::Boot::Kernel(KernelSpec {
                 image: image.clone(),
@@ -271,7 +276,7 @@ impl Boot {
             Media::Firmware { code, vars, installer } => ferro_vmm::Boot::Firmware(ferro_vmm::FirmwareSpec {
                 code: code.clone(),
                 vars: vars.clone(),
-                boot_order: boot_order(*installer),
+                boot_order: boot_order(*installer, nvme.is_empty()),
                 acpi: wants_acpi(cfg),
             }),
         };
@@ -279,7 +284,8 @@ impl Boot {
             cpus: cfg.cpus,
             memory_mib: cfg.memory_mib,
             boot,
-            disks: self.disks.clone(),
+            disks,
+            nvme,
             console,
             entropy: true,
             net: None,
@@ -289,10 +295,15 @@ impl Boot {
     }
 }
 
-/// The firmware's boot order: the installer ISO first while one is attached (it's the
-/// disk after the system disk), then the system disk.
-fn boot_order(installer: bool) -> Vec<usize> {
-    if installer { vec![1, 0] } else { vec![0] }
+/// The firmware's boot order: the installer ISO first while one is attached (a virtio disk,
+/// after the system disk if that's virtio too), then the system disk.
+fn boot_order(installer: bool, system_virtio: bool) -> Vec<BootDevice> {
+    let system = if system_virtio { BootDevice::Virtio(0) } else { BootDevice::Nvme(0) };
+    match (installer, system_virtio) {
+        (true, true) => vec![BootDevice::Virtio(1), system],
+        (true, false) => vec![BootDevice::Virtio(0), system],
+        (false, _) => vec![system],
+    }
 }
 
 /// Whether to describe the machine with ACPI tables rather than a device tree: for
@@ -300,6 +311,12 @@ fn boot_order(installer: bool) -> Vec<usize> {
 /// ACPI).
 fn wants_acpi(cfg: &VmConfig) -> bool {
     cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_ACPI").is_some_and(|v| v == "1")
+}
+
+/// Whether the system disk is an NVMe drive rather than virtio: for Windows, which has
+/// NVMe drivers built in, or for any guest with `FERRO_VMM_NVME=1`.
+fn wants_nvme(cfg: &VmConfig) -> bool {
+    cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_NVME").is_some_and(|v| v == "1")
 }
 
 /// Where the Ferro engine keeps the firmware's variables, in the VM's bundle. Separate from
