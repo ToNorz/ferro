@@ -272,6 +272,7 @@ impl Boot {
                 code: code.clone(),
                 vars: vars.clone(),
                 boot_order: boot_order(*installer),
+                acpi: wants_acpi(cfg),
             }),
         };
         VmSpec {
@@ -292,6 +293,13 @@ impl Boot {
 /// disk after the system disk), then the system disk.
 fn boot_order(installer: bool) -> Vec<usize> {
     if installer { vec![1, 0] } else { vec![0] }
+}
+
+/// Whether to describe the machine with ACPI tables rather than a device tree: for
+/// Windows, which needs them, or for any guest with `FERRO_VMM_ACPI=1` (to try Linux on
+/// ACPI).
+fn wants_acpi(cfg: &VmConfig) -> bool {
+    cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_ACPI").is_some_and(|v| v == "1")
 }
 
 /// Where the Ferro engine keeps the firmware's variables, in the VM's bundle. Separate from

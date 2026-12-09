@@ -163,6 +163,25 @@ platform. The backend itself (`hypervisor/hvf`) is type-checked and linted for
 
 ## M9: Windows on ARM
 
+Done in stages, each tested before the next:
+
+- **9a, ACPI tables ✅**: `arch::aarch64::aml` (an AML encoder) and `arch::aarch64::acpi`
+  build a DSDT (CPUs, the PL011, every virtio-mmio slot as `LNRO0005`, the PCIe host
+  bridge with `_PRT` and `_OSC`), FADT (hardware-reduced, PSCI over HVC), MADT (GICv3),
+  GTDT, SPCR and MCFG, handed to EDK2 through `fw_cfg` with QEMU's table-loader script.
+  `FirmwareSpec::acpi` turns them on; the Ferro engine does for Windows guests, or any guest
+  with `FERRO_VMM_ACPI=1`. Tested by booting the installed Alpine with ACPI and no device
+  tree.
+- 9b, PCI devices and NVMe: a PCI endpoint model (config space, BARs the firmware
+  assigns, INTx), then an NVMe controller, which Windows drives with its own driver.
+- 9c, USB: an XHCI controller with a HID keyboard and tablet (which EDK2 drives too, so
+  firmware menus get a keyboard) and USB storage for the installer ISO.
+- 9d, Windows: interrupt delivery as Windows wants it (MSI, likely through a GIC ITS), and
+  whatever the installer turns up. TPM 2.0 and Secure Boot last: Ferro's setup disk
+  already gets the Windows 11 installer past those checks.
+
+Originally planned:
+
 - ACPI tables instead of a device tree, NVMe for the system disk, an emulated TPM 2.0,
   UEFI Secure Boot, and USB HID keyboard and mouse, which Windows has drivers for out of
   the box.

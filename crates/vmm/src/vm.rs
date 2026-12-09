@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::arch::aarch64::linux::{self, BootLayout};
 use crate::arch::aarch64::sysreg::{affinity_of, mpidr_affinity};
-use crate::arch::aarch64::{fdt, psci};
+use crate::arch::aarch64::{acpi, fdt, psci};
 use crate::devices::bus::MmioBus;
 use crate::devices::fw_cfg::{self, FwCfg};
 use crate::devices::gic::{Gic, GicDistributor, GicRedistributors};
@@ -362,6 +362,12 @@ impl<H: Hypervisor> Vm<H> {
                 // Disks take the first virtio slots, in order.
                 let bases: Vec<u64> = firmware.boot_order.iter().map(|&disk| layout::virtio_mmio_base(disk)).collect();
                 let mut files = vec![fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&bases))];
+                if firmware.acpi {
+                    let tables = acpi::build(&acpi::Machine { cpus: spec.cpus, virtio_slots: spec.virtio_count() });
+                    files.push(fw_cfg::File::read_only(acpi::TABLES_FILE, tables.tables));
+                    files.push(fw_cfg::File::read_only(acpi::RSDP_FILE, tables.rsdp));
+                    files.push(fw_cfg::File::read_only(acpi::LOADER_FILE, tables.loader));
+                }
                 if let Some(screen) = &spec.display {
                     let fb = Arc::new(Ramfb::default());
                     let config = fb.clone();

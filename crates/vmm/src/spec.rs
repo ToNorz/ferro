@@ -68,6 +68,9 @@ pub struct FirmwareSpec {
     /// ISO first, say, then the system disk. The firmware tries these before its other boot
     /// options, which it keeps.
     pub boot_order: Vec<usize>,
+    /// Describe the machine to the firmware and the OS with ACPI tables rather than a
+    /// device tree. Windows needs them; Linux uses them if given.
+    pub acpi: bool,
 }
 
 /// A Linux kernel to boot directly.
@@ -104,6 +107,15 @@ impl std::fmt::Debug for ConsoleSpec {
 }
 
 impl VmSpec {
+    /// How many virtio-mmio slots the machine uses.
+    pub(crate) fn virtio_count(&self) -> usize {
+        self.disks.len()
+            + self.entropy as usize
+            + self.net.is_some() as usize
+            + self.filesystems.len()
+            + 3 * self.display.is_some() as usize
+    }
+
     /// Check the spec against the hypervisor's limits before building anything.
     pub(crate) fn validate(&self, max_vcpus: usize) -> Result<()> {
         let max_vcpus = max_vcpus.min(MAX_VCPUS);
@@ -116,11 +128,7 @@ impl VmSpec {
                 self.memory_mib
             )));
         }
-        let devices = self.disks.len()
-            + self.entropy as usize
-            + self.net.is_some() as usize
-            + 3 * self.display.is_some() as usize
-            + self.filesystems.len();
+        let devices = self.virtio_count();
         if devices > VIRTIO_MMIO_SLOTS {
             return Err(Error::Config(format!("{devices} virtio devices requested; at most {VIRTIO_MMIO_SLOTS} fit")));
         }
