@@ -592,8 +592,9 @@ impl FerroApp {
 
     fn integration_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = &vm.config;
-        // These integrations come from Apple's Virtualization framework.
+        // These integrations come from Apple's Virtualization framework, or Ferro's own VMM.
         let apple = c.engine() == Engine::Apple;
+        let ferro = c.engine() == Engine::Ferro;
         let linux = c.os == GuestOs::Linux && apple;
         let toggle =
             |id: &'static str, checked: bool, f: fn(&mut crate::config::VmConfig, bool), cx: &mut Context<Self>| {
@@ -612,13 +613,15 @@ impl FerroApp {
                 cx,
             ),
         ];
-        if linux {
+        if c.os == GuestOs::Linux && (apple || ferro) {
             rows.push(setting_row(
                 "Clipboard sharing",
                 Some("Needs spice-vdagent installed in the guest".into()),
                 toggle("clipboard", c.clipboard, |c, v| c.clipboard = v, cx),
                 cx,
             ));
+        }
+        if linux {
             let availability = machine::rosetta_availability();
             let name = vm.name.clone();
             // Turning it on installs Rosetta on the Mac first if it isn't there yet.
@@ -644,8 +647,7 @@ impl FerroApp {
                 cx,
             ));
         }
-        if apple
-            && c.os != GuestOs::Macos
+        if (apple && c.os != GuestOs::Macos || ferro)
             && unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() }
         {
             rows.push(setting_row(

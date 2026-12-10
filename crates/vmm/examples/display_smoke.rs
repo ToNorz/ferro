@@ -81,6 +81,8 @@ fn main() -> ferro_vmm::Result<()> {
         usb_storage: Vec::new(),
         sound: None,
         clipboard: None,
+        gic: ferro_vmm::GicKind::Emulated,
+        nested: false,
     };
     let vm = ferro_vmm::Vm::new(ferro_vmm::hypervisor::hvf::Hvf::new()?, spec)?;
     let handle = vm.handle();

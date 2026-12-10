@@ -29,7 +29,7 @@ use ferro_vmm::clipboard::Clipboard;
 use ferro_vmm::display::Screen;
 use ferro_vmm::fs::{FsSpec, SharedDir};
 use ferro_vmm::net::{NetSpec, Slirp};
-use ferro_vmm::{BootDevice, ConsoleSpec, DiskSpec, ExitReason, KernelSpec, VmHandle, VmSpec};
+use ferro_vmm::{BootDevice, ConsoleSpec, DiskSpec, ExitReason, GicKind, KernelSpec, VmHandle, VmSpec};
 
 use crate::bundle::Bundle;
 use crate::config::{NetworkMode, VmConfig};
@@ -307,6 +307,9 @@ impl Boot {
             // Sound through the Mac's default devices; the microphone only if allowed.
             sound: cfg.audio.then(|| SoundSpec { backend: Arc::new(CoreAudio), input: cfg.microphone }),
             clipboard: None,
+            gic: if wants_kernel_gic() { GicKind::Hypervisor } else { GicKind::Emulated },
+            // Nested virtualization gives the guest EL2 and the hypervisor's GIC.
+            nested: cfg.nested_virtualization,
         }
     }
 }
@@ -334,6 +337,21 @@ fn wants_usb_iso(cfg: &VmConfig) -> bool {
 /// ACPI).
 fn wants_acpi(cfg: &VmConfig) -> bool {
     cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_ACPI").is_some_and(|v| v == "1")
+}
+
+/// Whether the guest gets Hypervisor.framework's own GIC rather than the VMM's: whenever the
+/// Mac has it (macOS 15), since interrupts then never leave the kernel, which makes them
+/// several times faster. `FERRO_VMM_GIC=emulated` picks the VMM's, and `hv` insists on the
+/// framework's. Nested virtualization always gets the framework's.
+fn wants_kernel_gic() -> bool {
+    match std::env::var("FERRO_VMM_GIC").as_deref() {
+        Ok("emulated") => false,
+        Ok("hv") => true,
+        #[cfg(target_arch = "aarch64")]
+        _ => ferro_vmm::hypervisor::hvf::Hvf::gic_supported(),
+        #[cfg(not(target_arch = "aarch64"))]
+        _ => false,
+    }
 }
 
 /// Whether the system disk is an NVMe drive rather than virtio: for Windows, which has
@@ -481,7 +499,8 @@ fn run_vm(
 /// Hypervisor.framework VM is destroyed on return, so a reset can create a fresh one.
 #[cfg(target_arch = "aarch64")]
 fn boot_once(spec: VmSpec, control: &Control, resume: Option<&std::path::Path>) -> Result<ExitReason> {
-    let hv = ferro_vmm::hypervisor::hvf::Hvf::new().context("starting Hypervisor.framework")?;
+    use ferro_vmm::hypervisor::hvf::Hvf;
+    let hv = if spec.nested { Hvf::with_el2() } else { Hvf::new() }.context("starting Hypervisor.framework")?;
     let vm = match resume {
         Some(path) => {
             let vm = ferro_vmm::Vm::restore(hv, spec, path).context(

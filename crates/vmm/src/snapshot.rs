@@ -13,7 +13,7 @@ use crate::{Error, Result};
 /// The file's first bytes.
 pub const MAGIC: &[u8; 10] = b"FERROSTATE";
 /// The format version. Bumped whenever anything saved changes shape.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Whether `header` (a file's first bytes) is a Ferro VMM state file.
 pub fn is_state_file(header: &[u8]) -> bool {

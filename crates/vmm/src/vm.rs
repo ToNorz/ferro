@@ -14,7 +14,7 @@ use crate::arch::aarch64::{acpi, fdt, psci};
 use crate::devices::bus::MmioBus;
 use crate::devices::fw_cfg::{self, FwCfg};
 use crate::devices::gic::{Gic, GicDistributor, GicRedistributors};
-use crate::devices::irq::IrqLine;
+use crate::devices::irq::{IrqLine, IrqSink};
 use crate::devices::nvme::Nvme;
 use crate::devices::pci::{self, EcamHost, PciBus, PciMmioWindow};
 use crate::devices::pflash::Pflash;
@@ -35,11 +35,11 @@ use crate::devices::virtio::sound::Sound;
 use crate::devices::virtio::{DeviceWaker, MmioTransport, VirtioDevice, WorkGate};
 use crate::devices::xhci::{SharedXhci, Xhci};
 use crate::display::MouseButton;
-use crate::hypervisor::{Hypervisor, Kick};
+use crate::hypervisor::{Hypervisor, KernelGic, Kick};
 use crate::layout::{self, spi, spi_intid};
 use crate::memory::GuestMemory;
-use crate::spec::{Boot, BootDevice, VmSpec};
-use crate::{Result, entropy, vcpu};
+use crate::spec::{Boot, BootDevice, GicKind, VmSpec};
+use crate::{Error, Result, entropy, vcpu};
 
 /// Why a VM stopped running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,7 +155,15 @@ enum Outcome {
 pub(crate) struct Machine {
     pub(crate) memory: Arc<GuestMemory>,
     pub(crate) bus: MmioBus,
-    pub(crate) gic: Arc<Gic>,
+    pub(crate) irqchip: Irqchip,
+    /// Whether the vCPUs have EL2 (nested virtualization).
+    pub(crate) nested: bool,
+    /// With the hypervisor's GIC: how many vCPUs have been created, and whether all have
+    /// (and the GIC's saved state, if any, is back), so they may run.
+    created: Mutex<(usize, bool)>,
+    created_changed: Condvar,
+    /// The hypervisor's GIC's state from a saved VM, put back once every vCPU exists.
+    pub(crate) kernel_gic_state: Mutex<Option<Vec<u8>>>,
     pub(crate) uart: Arc<Mutex<Pl011>>,
     pub(crate) gpio: Arc<Mutex<Pl061>>,
     keyboard: Option<Arc<InputEvents>>,
@@ -178,7 +186,86 @@ pub(crate) struct Machine {
     paused_counter: Mutex<u64>,
 }
 
+/// The guest's interrupt controller.
+pub(crate) enum Irqchip {
+    /// The VMM's own GICv3.
+    Emulated(Arc<Gic>),
+    /// The hypervisor's.
+    Kernel(Arc<dyn KernelGic>),
+}
+
+impl Irqchip {
+    /// The VMM's GIC, if that's the one the guest has.
+    pub(crate) fn emulated(&self) -> Option<&Arc<Gic>> {
+        match self {
+            Irqchip::Emulated(gic) => Some(gic),
+            Irqchip::Kernel(_) => None,
+        }
+    }
+
+    /// Where device interrupts go.
+    fn sink(&self) -> Arc<dyn IrqSink> {
+        match self {
+            Irqchip::Emulated(gic) => gic.clone(),
+            Irqchip::Kernel(gic) => gic.clone(),
+        }
+    }
+}
+
 impl Machine {
+    /// With the hypervisor's GIC, called by vCPU `index`'s thread before it creates its
+    /// vCPU: wait for its turn, since the hypervisor gives out redistributors in the order
+    /// vCPUs are created, and the guest finds its own by its MPIDR's affinity. Created out
+    /// of order, vCPU 0 would get vCPU 1's redistributor, and firmware (which only sets up
+    /// vCPU 0's) would never see its timer's interrupt. Returns `false` if the VM is
+    /// stopping.
+    pub(crate) fn wait_to_create_vcpu(&self, index: usize) -> bool {
+        if self.irqchip.emulated().is_some() {
+            return true;
+        }
+        let mut created = self.created.lock().expect("vCPU creation lock poisoned");
+        while created.0 < index {
+            if self.stopping() {
+                return false;
+            }
+            created = self
+                .created_changed
+                .wait_timeout(created, Duration::from_millis(50))
+                .expect("vCPU creation lock poisoned")
+                .0;
+        }
+        true
+    }
+
+    /// With the hypervisor's GIC, called by each vCPU thread once it has created its vCPU
+    /// and set its MPIDR:
+    /// wait until every vCPU exists (the GIC's topology is fixed once one runs), and put
+    /// the GIC's saved state back before any runs. Returns `false` if the VM is stopping.
+    pub(crate) fn vcpus_created(&self) -> Result<bool> {
+        let Irqchip::Kernel(gic) = &self.irqchip else { return Ok(true) };
+        let mut created = self.created.lock().expect("vCPU creation lock poisoned");
+        created.0 += 1;
+        self.created_changed.notify_all();
+        if created.0 == self.cpus.len() {
+            if let Some(state) = self.kernel_gic_state.lock().expect("GIC state lock poisoned").take() {
+                gic.restore(&state)?;
+            }
+            created.1 = true;
+            self.created_changed.notify_all();
+        }
+        while !created.1 {
+            if self.stopping() {
+                return Ok(false);
+            }
+            created = self
+                .created_changed
+                .wait_timeout(created, Duration::from_millis(50))
+                .expect("vCPU creation lock poisoned")
+                .0;
+        }
+        Ok(true)
+    }
+
     /// Whether the VM is shutting down; every vCPU thread should return.
     pub(crate) fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
@@ -372,6 +459,9 @@ impl<H: Hypervisor> Vm<H> {
     /// Build the VM `spec` describes on hypervisor `hv`.
     pub fn new(hv: H, spec: VmSpec) -> Result<Vm<H>> {
         spec.validate(hv.max_vcpus())?;
+        if spec.nested && !hv.el2() {
+            return Err(Error::Config("nested virtualization needs a hypervisor with EL2 (Hvf::with_el2)".into()));
+        }
         let (has_xhci, usb_hid_count) = (spec.has_xhci(), spec.usb_hid_count());
         let memory = Arc::new(GuestMemory::new(layout::RAM_BASE, spec.memory_mib << 20)?);
         let mut bus = MmioBus::new();
@@ -413,7 +503,11 @@ impl<H: Hypervisor> Vm<H> {
                     files.push(fw_cfg::File::read_only("bootorder", fw_cfg::boot_order(&paths)));
                 }
                 if firmware.acpi {
-                    let tables = acpi::build(&acpi::Machine { cpus: spec.cpus, virtio_slots: spec.virtio_count() });
+                    let tables = acpi::build(&acpi::Machine {
+                        cpus: spec.cpus,
+                        virtio_slots: spec.virtio_count(),
+                        nested: spec.nested,
+                    });
                     files.push(fw_cfg::File::read_only(acpi::TABLES_FILE, tables.tables));
                     files.push(fw_cfg::File::read_only(acpi::RSDP_FILE, tables.rsdp));
                     files.push(fw_cfg::File::read_only(acpi::LOADER_FILE, tables.loader));
@@ -440,13 +534,24 @@ impl<H: Hypervisor> Vm<H> {
             }
         };
 
-        let gic = Gic::new(spec.cpus, spi::COUNT);
-        let irq = |spi: u32| IrqLine::new(gic.clone(), spi_intid(spi));
+        // The GIC: the VMM's own, on the bus, or the hypervisor's, which handles its registers
+        // itself (at the same addresses).
+        let irqchip = match spec.gic_kind() {
+            GicKind::Emulated => {
+                let gic = Gic::new(spec.cpus, spi::COUNT);
+                let dist = Arc::new(Mutex::new(GicDistributor(gic.clone())));
+                bus.insert(layout::GIC_DIST_BASE, layout::GIC_DIST_SIZE, dist)?;
+                let redist_size = spec.cpus as u64 * layout::GIC_REDIST_SIZE;
+                let redist = Arc::new(Mutex::new(GicRedistributors(gic.clone())));
+                bus.insert(layout::GIC_REDIST_BASE, redist_size, redist)?;
+                Irqchip::Emulated(gic)
+            }
+            GicKind::Hypervisor => Irqchip::Kernel(hv.create_gic(layout::GIC_DIST_BASE, layout::GIC_REDIST_BASE)?),
+        };
+        let sink = irqchip.sink();
+        let irq = |spi: u32| IrqLine::new(sink.clone(), spi_intid(spi));
         let uart = Arc::new(Mutex::new(Pl011::new(spec.console.output, irq(spi::UART))));
 
-        bus.insert(layout::GIC_DIST_BASE, layout::GIC_DIST_SIZE, Arc::new(Mutex::new(GicDistributor(gic.clone()))))?;
-        let redist_size = spec.cpus as u64 * layout::GIC_REDIST_SIZE;
-        bus.insert(layout::GIC_REDIST_BASE, redist_size, Arc::new(Mutex::new(GicRedistributors(gic.clone()))))?;
         bus.insert(layout::UART_BASE, layout::PRIMECELL_SIZE, uart.clone())?;
         bus.insert(layout::RTC_BASE, layout::PRIMECELL_SIZE, Arc::new(Mutex::new(Pl031::new())))?;
         let pci = Arc::new(Mutex::new(PciBus::default()));
@@ -551,6 +656,7 @@ impl<H: Hypervisor> Vm<H> {
             flash: matches!(spec.boot, Boot::Firmware(_)),
             rng_seed,
             virtio_slots,
+            nested: spec.nested,
         })?;
         memory.write(boot.dtb, &dtb)?;
 
@@ -563,7 +669,11 @@ impl<H: Hypervisor> Vm<H> {
         let machine = Machine {
             memory,
             bus,
-            gic,
+            irqchip,
+            nested: spec.nested,
+            created: Mutex::new((0, false)),
+            created_changed: Condvar::new(),
+            kernel_gic_state: Mutex::new(None),
             uart,
             gpio,
             keyboard,
@@ -643,7 +753,9 @@ impl<H: Hypervisor> Drop for Vm<H> {
 /// Build and run a VM on this Mac's Hypervisor.framework, until it powers off or resets.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub fn run(spec: VmSpec) -> Result<ExitReason> {
-    Vm::new(crate::hypervisor::hvf::Hvf::new()?, spec)?.run()
+    use crate::hypervisor::hvf::Hvf;
+    let hv = if spec.nested { Hvf::with_el2()? } else { Hvf::new()? };
+    Vm::new(hv, spec)?.run()
 }
 
 pub(crate) mod state;

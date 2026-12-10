@@ -18,6 +18,10 @@ pub const SECURE_PHYS_PPI: u32 = 13;
 pub const PHYS_PPI: u32 = 14;
 /// Hypervisor timer PPI.
 pub const HYP_PPI: u32 = 10;
+/// The GIC's maintenance interrupt (PPI 9, interrupt ID 25), which a guest hypervisor uses
+/// with nested virtualization. Not a timer, but the GIC's and the timers' PPIs are kept
+/// together.
+pub const GIC_MAINTENANCE_PPI: u32 = 9;
 
 /// `CNTV_CTL_EL0` bits.
 pub mod ctl {

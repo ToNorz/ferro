@@ -7,7 +7,7 @@ use crate::arch::aarch64::esr::{self, DataAbort, Exception, SysRegAccess};
 use crate::arch::aarch64::psci::{self, Call};
 use crate::arch::aarch64::sysreg::{
     CNTV_CTL_EL0, CNTV_CVAL_EL0, ID_AA64PFR0_EL1, ID_AA64PFR0_GIC_MASK, ID_AA64PFR0_GIC_V3, MPIDR_EL1,
-    PSTATE_EL1H_MASKED, mpidr,
+    PSTATE_EL1H_MASKED, PSTATE_EL2H_MASKED, mpidr,
 };
 use crate::arch::aarch64::timer::{self, VTIMER_INTID};
 use crate::hypervisor::{ExceptionExit, Hypervisor, Reg, Vcpu, VcpuExit};
@@ -39,6 +39,9 @@ pub(crate) fn run_thread<H: Hypervisor>(hv: &H, machine: &Machine, index: usize)
 }
 
 fn run_vcpu<H: Hypervisor>(hv: &H, machine: &Machine, index: usize) -> Result<()> {
+    if !machine.wait_to_create_vcpu(index) {
+        return Ok(());
+    }
     let mut vcpu = hv.create_vcpu(index)?;
     vcpu.set_sys_reg(MPIDR_EL1, mpidr(index))?;
     // Tell the guest its GIC CPU interface is system registers (which trap to our GIC).
@@ -46,7 +49,12 @@ fn run_vcpu<H: Hypervisor>(hv: &H, machine: &Machine, index: usize) -> Result<()
     vcpu.set_sys_reg(ID_AA64PFR0_EL1, (pfr0 & !ID_AA64PFR0_GIC_MASK) | ID_AA64PFR0_GIC_V3)?;
     let waker = Arc::new(CpuWaker { hv: vcpu.kicker(), doorbell: machine.cpus[index].doorbell.clone() });
     machine.cpus[index].set_waker(waker.clone());
-    machine.gic.set_kicker(index, waker);
+    if let Some(gic) = machine.irqchip.emulated() {
+        gic.set_kicker(index, waker);
+    }
+    if !machine.vcpus_created()? {
+        return Ok(());
+    }
 
     let mut runner = Runner { hv, machine, vcpu, index, vtimer_masked: false };
     while let Some(start) = machine.wait_for_power_on(index) {
@@ -84,14 +92,15 @@ struct Runner<'a, H: Hypervisor> {
 
 impl<H: Hypervisor> Runner<'_, H> {
     /// Set up the registers to start executing at `entry` with `x0` = `context`, at EL1
-    /// with interrupts masked and the MMU off, as the boot protocol and PSCI require.
+    /// (EL2 with nested virtualization) with interrupts masked and the MMU off, as the boot
+    /// protocol and PSCI require.
     fn reset(&mut self, entry: u64, context: u64) -> Result<()> {
         self.vcpu.set_reg(Reg::X(0), context)?;
         for n in 1..=3 {
             self.vcpu.set_reg(Reg::X(n), 0)?;
         }
         self.vcpu.set_reg(Reg::Pc, entry)?;
-        self.vcpu.set_reg(Reg::Cpsr, PSTATE_EL1H_MASKED)
+        self.vcpu.set_reg(Reg::Cpsr, if self.machine.nested { PSTATE_EL2H_MASKED } else { PSTATE_EL1H_MASKED })
     }
 
     /// Run until the vCPU is turned off (`Ok(false)`) or the VM stops (`Ok(true)`).
@@ -105,12 +114,25 @@ impl<H: Hypervisor> Runner<'_, H> {
                 self.machine.park(self.index, state, self.hv.counter());
                 continue;
             }
-            self.vcpu.set_irq_pending(self.machine.gic.irq_line(self.index))?;
-            let flow = match self.vcpu.run()? {
+            // The hypervisor's GIC signals the vCPU itself; the VMM's says through its line.
+            if let Some(gic) = self.machine.irqchip.emulated() {
+                self.vcpu.set_irq_pending(gic.irq_line(self.index))?;
+            }
+            let exit = self.vcpu.run()?;
+            if log::log_enabled!(log::Level::Trace) {
+                log::trace!("vCPU {} exit at PC {:#x}: {exit:x?}", self.index, self.vcpu.reg(Reg::Pc).unwrap_or(0));
+            }
+            let flow = match exit {
                 VcpuExit::Canceled => Flow::Continue,
                 VcpuExit::VtimerActivated => {
-                    self.machine.gic.set_private_level(self.index, VTIMER_INTID, true);
-                    self.vtimer_masked = true;
+                    match self.machine.irqchip.emulated() {
+                        Some(gic) => {
+                            gic.set_private_level(self.index, VTIMER_INTID, true);
+                            self.vtimer_masked = true;
+                        }
+                        // The hypervisor's GIC takes the timer's interrupt itself.
+                        None => self.vcpu.set_vtimer_masked(false)?,
+                    }
                     Flow::Continue
                 }
                 VcpuExit::Exception(exit) => self.handle_exception(exit)?,
@@ -131,7 +153,9 @@ impl<H: Hypervisor> Runner<'_, H> {
     /// timer so it can fire again.
     fn sync_vtimer(&mut self) -> Result<()> {
         let asserted = timer::interrupt_asserted(self.vcpu.sys_reg(CNTV_CTL_EL0)?);
-        self.machine.gic.set_private_level(self.index, VTIMER_INTID, asserted);
+        if let Some(gic) = self.machine.irqchip.emulated() {
+            gic.set_private_level(self.index, VTIMER_INTID, asserted);
+        }
         if !asserted {
             self.vcpu.set_vtimer_masked(false)?;
             self.vtimer_masked = false;
@@ -226,16 +250,16 @@ impl<H: Hypervisor> Runner<'_, H> {
     /// Emulate `MRS`/`MSR` of a register the hypervisor trapped: the GIC's CPU interface,
     /// or something that reads as zero and ignores writes.
     fn handle_sysreg(&mut self, access: SysRegAccess) -> Result<()> {
-        let gic = &self.machine.gic;
+        let gic = self.machine.irqchip.emulated();
         if access.read {
-            let value = gic.sysreg_read(self.index, access.reg).unwrap_or_else(|| {
+            let value = gic.and_then(|gic| gic.sysreg_read(self.index, access.reg)).unwrap_or_else(|| {
                 log::debug!("vCPU {}: read of unhandled system register {:?}", self.index, access.reg);
                 0
             });
             self.write_gpr(access.rt, value)
         } else {
             let value = self.read_gpr(access.rt)?;
-            if !gic.sysreg_write(self.index, access.reg, value) {
+            if !gic.is_some_and(|gic| gic.sysreg_write(self.index, access.reg, value)) {
                 log::debug!("vCPU {}: write of unhandled system register {:?}", self.index, access.reg);
             }
             Ok(())
@@ -243,11 +267,13 @@ impl<H: Hypervisor> Runner<'_, H> {
     }
 
     /// `WFI`: sleep until an interrupt is signalled, the guest's timer is due, or the VM
-    /// stops.
+    /// stops. With the hypervisor's GIC, the hypervisor does the waiting in the guest's
+    /// `WFI`, and only knows what's pending, so this returns at once.
     fn wait_for_interrupt(&mut self) -> Result<()> {
         let slot = &self.machine.cpus[self.index];
         slot.doorbell.clear();
-        if self.machine.gic.irq_line(self.index) || self.machine.stopping() {
+        let Some(gic) = self.machine.irqchip.emulated() else { return Ok(()) };
+        if gic.irq_line(self.index) || self.machine.stopping() {
             return Ok(());
         }
         // While the timer is masked its interrupt is already with the GIC, so only another

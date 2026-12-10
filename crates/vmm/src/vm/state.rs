@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use super::{Machine, Power, Vm, VmHandle};
+use super::{Irqchip, Machine, Power, Vm, VmHandle};
 use crate::arch::aarch64::sysreg::{SAVED, SysReg};
 use crate::hypervisor::{Hypervisor, Reg, Vcpu};
 use crate::snapshot::{self, MAGIC, StateReader, StateWriter, VERSION};
@@ -37,6 +37,8 @@ pub(crate) struct CpuState {
     pub(crate) sys: Vec<(SysReg, u64)>,
     /// Whether the virtual timer had fired and was masked until the guest dealt with it.
     pub(crate) vtimer_masked: bool,
+    /// The CPU interface registers of the hypervisor's GIC, if the VM has it.
+    pub(crate) gic_cpu: Vec<(u16, u64)>,
 }
 
 impl CpuState {
@@ -62,6 +64,7 @@ impl CpuState {
             q,
             sys,
             vtimer_masked,
+            gic_cpu: vcpu.gic_cpu_regs()?,
         })
     }
 
@@ -70,6 +73,7 @@ impl CpuState {
         for &(reg, value) in &self.sys {
             vcpu.set_sys_reg(reg, value)?;
         }
+        vcpu.set_gic_cpu_regs(&self.gic_cpu)?;
         for (n, &v) in self.x.iter().enumerate() {
             vcpu.set_reg(Reg::X(n as u8), v)?;
         }
@@ -95,6 +99,11 @@ impl CpuState {
             w.u64(value);
         }
         w.bool(self.vtimer_masked);
+        w.u64(self.gic_cpu.len() as u64);
+        for &(reg, value) in &self.gic_cpu {
+            w.u16(reg);
+            w.u64(value);
+        }
     }
 
     fn restore(r: &mut StateReader) -> Result<CpuState> {
@@ -108,7 +117,9 @@ impl CpuState {
             *v = r.u128()?;
         }
         let sys = (0..r.count(10)?).map(|_| Ok((SysReg::from_encoding(r.u16()?), r.u64()?))).collect::<Result<_>>()?;
-        Ok(CpuState { x, pc, cpsr, fpcr, fpsr, q, sys, vtimer_masked: r.bool()? })
+        let vtimer_masked = r.bool()?;
+        let gic_cpu = (0..r.count(10)?).map(|_| Ok((r.u16()?, r.u64()?))).collect::<Result<_>>()?;
+        Ok(CpuState { x, pc, cpsr, fpcr, fpsr, q, sys, vtimer_masked, gic_cpu })
     }
 }
 
@@ -246,7 +257,13 @@ impl Machine {
                 }
             }
         }
-        self.gic.save(&mut w);
+        match &self.irqchip {
+            Irqchip::Emulated(gic) => gic.save(&mut w),
+            Irqchip::Kernel(gic) => {
+                w.str("hv-gicv3");
+                w.bytes(&gic.save()?);
+            }
+        }
         let devices: Vec<_> = self.bus.devices().collect();
         w.u64(devices.len() as u64);
         for (base, device) in devices {
@@ -306,6 +323,10 @@ impl VmHandle {
     pub fn save_state(&self, path: &Path) -> Result<()> {
         if !self.machine.pausing() {
             return Err(Error::State("the VM must be paused to save it".into()));
+        }
+        if self.machine.nested {
+            // Its EL2 state (and the GIC's hypervisor registers) aren't saved yet.
+            return Err(Error::State("VMs with nested virtualization can't be saved yet".into()));
         }
         let tmp = path.with_extension("saving");
         let file_err = |source| Error::File { path: tmp.clone(), source };
@@ -390,7 +411,14 @@ impl<H: Hypervisor> Vm<H> {
             *slot.restore.lock().expect("restore lock poisoned") = restore;
         }
         let mut r = StateReader::new(gic_and_devices);
-        m.gic.restore(&mut r)?;
+        match &m.irqchip {
+            Irqchip::Emulated(gic) => gic.restore(&mut r)?,
+            Irqchip::Kernel(_) => {
+                // Put back once every vCPU exists, before any runs (`Machine::vcpus_created`).
+                r.expect_tag("hv-gicv3")?;
+                *m.kernel_gic_state.lock().expect("GIC state lock poisoned") = Some(r.bytes()?.to_vec());
+            }
+        }
         let devices: Vec<_> = m.bus.devices().collect();
         if r.count(16)? != devices.len() {
             return Err(snapshot::bad("the VM has different devices from when it was suspended"));
@@ -450,6 +478,7 @@ mod tests {
         vcpu.set_reg(Reg::Fpsr, 0x10).unwrap();
         vcpu.set_simd_reg(31, u128::MAX - 1).unwrap();
         vcpu.set_sys_reg(SAVED[2], 0x30d0_0801).unwrap();
+        vcpu.set_gic_cpu_regs(&[(0xc230, 0xf0), (0xc667, 1)]).unwrap();
         let state = CpuState::capture(&vcpu, true).unwrap();
         assert_eq!(state.sys.len(), SAVED.len(), "the mock can read them all");
 
@@ -466,6 +495,38 @@ mod tests {
         assert_eq!(fresh.reg(Reg::Pc).unwrap(), 0x4008_0000);
         assert_eq!(fresh.simd_reg(31).unwrap(), u128::MAX - 1);
         assert_eq!(fresh.sys_reg(SAVED[2]).unwrap(), 0x30d0_0801);
+        assert_eq!(fresh.gic_cpu_regs().unwrap(), vec![(0xc230, 0xf0), (0xc667, 1)]);
         assert_eq!(hv.counter(), 5);
+    }
+
+    #[test]
+    fn saves_and_restores_the_hypervisors_gic() {
+        use crate::arch::aarch64::psci::fid;
+        use crate::hypervisor::mock::Step;
+        use crate::spec::GicKind;
+        use crate::spec::tests::spec;
+        let kernel_spec = || {
+            let mut s = spec(1);
+            s.gic = GicKind::Hypervisor;
+            s
+        };
+        let path = std::env::temp_dir().join(format!("ferro-vmm-gic-{}.state", std::process::id()));
+        let hv = MockHypervisor::new(vec![vec![]]).with_gic();
+        *hv.gic.state.lock().unwrap() = b"the GIC's own bytes".to_vec();
+        let vm = Vm::new(hv, kernel_spec()).unwrap();
+        // Saved before vCPU 0 has run, so it has no registers to record yet.
+        vm.machine.write_state(&mut File::create(&path).unwrap()).unwrap();
+        drop(vm);
+
+        let off = Step::hvc([fid::SYSTEM_OFF as u64, 0, 0, 0]);
+        let hv = MockHypervisor::new(vec![vec![off]]).with_gic();
+        let back = Vm::restore(hv.clone(), kernel_spec(), &path).unwrap();
+        assert!(hv.gic.restored.lock().unwrap().is_none(), "not until every vCPU exists");
+        assert_eq!(back.run().unwrap(), super::super::ExitReason::PowerOff);
+        assert_eq!(hv.gic.restored.lock().unwrap().as_deref(), Some(&b"the GIC's own bytes"[..]));
+
+        // A VM with the VMM's own GIC can't take it.
+        assert!(Vm::restore(MockHypervisor::new(vec![]), spec(1), &path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

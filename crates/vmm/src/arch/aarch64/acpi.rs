@@ -30,6 +30,9 @@ pub struct Machine {
     pub cpus: usize,
     /// How many virtio-mmio slots are in use, from slot 0 up.
     pub virtio_slots: usize,
+    /// Whether the vCPUs have EL2 (nested virtualization): PSCI is then called with SMC,
+    /// and each GICC entry names the GIC's maintenance interrupt.
+    pub nested: bool,
 }
 
 /// The three `fw_cfg` files: tables, RSDP, and the loader script.
@@ -162,13 +165,14 @@ fn dsdt(m: &Machine) -> Vec<u8> {
     finish(t)
 }
 
-fn fadt(dsdt_offset: u64) -> Vec<u8> {
+fn fadt(dsdt_offset: u64, nested: bool) -> Vec<u8> {
     let mut t = header(b"FACP", 6);
     t.resize(276, 0);
     // Flags: HW_REDUCED_ACPI.
     t[112..116].copy_from_slice(&(1u32 << 20).to_le_bytes());
-    // ARM boot architecture: PSCI compliant, PSCI calls by HVC.
-    t[129..131].copy_from_slice(&0b11u16.to_le_bytes());
+    // ARM boot architecture: PSCI compliant, with calls by HVC (by SMC for a guest at EL2).
+    let boot_flags: u16 = if nested { 0b01 } else { 0b11 };
+    t[129..131].copy_from_slice(&boot_flags.to_le_bytes());
     // FADT minor version: ACPI 6.3.
     t[131] = 3;
     // X_DSDT: patched by the loader to the DSDT's address.
@@ -194,7 +198,8 @@ fn madt(m: &Machine) -> Vec<u8> {
         u64le(&mut t, 0); // GIC CPU interface: system registers, no memory frame
         u64le(&mut t, 0); // GICV
         u64le(&mut t, 0); // GICH
-        u32le(&mut t, 0); // VGIC maintenance interrupt
+        // VGIC maintenance interrupt, for a guest hypervisor.
+        u32le(&mut t, if m.nested { timer::GIC_MAINTENANCE_PPI + 16 } else { 0 });
         u64le(&mut t, 0); // GICR: given by the GICR structure below
         u64le(&mut t, mpidr_affinity(cpu));
         t.extend([0, 0, 0, 0]); // efficiency class, reserved, SPE interrupt
@@ -326,7 +331,7 @@ pub fn build(m: &Machine) -> Files {
         at
     };
     let dsdt_at = place(&mut tables, dsdt(m));
-    let fadt_at = place(&mut tables, fadt(dsdt_at as u64));
+    let fadt_at = place(&mut tables, fadt(dsdt_at as u64, m.nested));
     loader.add_pointer(TABLES_FILE, TABLES_FILE, fadt_at + 140, 8);
     let others = [madt(m), gtdt(), spcr(), mcfg()];
     let mut entries = vec![fadt_at];
@@ -388,7 +393,7 @@ mod tests {
 
     #[test]
     fn builds_linked_tables() {
-        let f = build(&Machine { cpus: 4, virtio_slots: 3 });
+        let f = build(&Machine { cpus: 4, virtio_slots: 3, nested: false });
         let (dsdt_at, dsdt) = table(&f.tables, b"DSDT");
         let (_, fadt) = table(&f.tables, b"FACP");
         assert_eq!(fadt.len(), 276);
@@ -407,5 +412,19 @@ mod tests {
         }
         assert_eq!(f.loader.len() % 128, 0);
         assert_eq!(&f.loader[4..19], b"etc/acpi/tables");
+    }
+
+    #[test]
+    fn nested_machines_call_psci_with_smc_and_name_the_maintenance_interrupt() {
+        let plain = build(&Machine { cpus: 2, virtio_slots: 0, nested: false });
+        let nested = build(&Machine { cpus: 2, virtio_slots: 0, nested: true });
+        let flags = |f: &Files| u16::from_le_bytes(table(&f.tables, b"FACP").1[129..131].try_into().unwrap());
+        assert_eq!(flags(&plain), 0b11, "PSCI by HVC");
+        assert_eq!(flags(&nested), 0b01, "PSCI by SMC");
+        // The first GICC entry's VGIC maintenance interrupt.
+        let maintenance =
+            |f: &Files| u32::from_le_bytes(table(&f.tables, b"APIC").1[44 + 56..44 + 60].try_into().unwrap());
+        assert_eq!(maintenance(&plain), 0);
+        assert_eq!(maintenance(&nested), 25);
     }
 }

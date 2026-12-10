@@ -2,11 +2,12 @@
 //! made them, and records what the VMM did to its registers.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::{Access, ExceptionExit, Hypervisor, Kick, MemoryMapper, Reg, Vcpu, VcpuExit};
+use super::{Access, ExceptionExit, Hypervisor, KernelGic, Kick, MemoryMapper, Reg, Vcpu, VcpuExit};
 use crate::arch::aarch64::sysreg::SysReg;
+use crate::devices::irq::IrqSink;
 use crate::memory::GuestMemory;
 use crate::{Error, Result};
 
@@ -69,6 +70,12 @@ impl Step {
         Step { regs: vec![(Reg::X(3), value)], sys_regs: vec![], exit: VcpuExit::Exception(e) }
     }
 
+    /// The guest makes an `SMC #0` call with these arguments.
+    pub fn smc(args: [u64; 4]) -> Step {
+        let regs = args.iter().enumerate().map(|(i, &v)| (Reg::X(i as u8), v)).collect();
+        Step { regs, sys_regs: vec![], exit: exception(0x17, 0, 0) }
+    }
+
     /// The guest executes `WFI`.
     pub fn wfi() -> Step {
         Step { regs: vec![], sys_regs: vec![], exit: exception(0x01, 0, 0) }
@@ -118,6 +125,48 @@ pub struct MockState {
     pub kicks: usize,
     /// How many exits it has replayed.
     pub runs: usize,
+    /// The hypervisor GIC's CPU interface registers.
+    pub gic_cpu: Vec<(u16, u64)>,
+    /// When it was created, on a clock the backend's vCPUs share.
+    pub created_at: usize,
+    /// When it first ran, on the same clock.
+    pub first_run_at: Option<usize>,
+}
+
+/// A stand-in for the hypervisor's own GIC: records SPI levels and what it's given to
+/// restore, and saves whatever `state` holds.
+#[derive(Default)]
+pub struct MockGic {
+    /// Each SPI's level, as last set.
+    pub levels: Mutex<HashMap<u32, bool>>,
+    /// What `save` returns.
+    pub state: Mutex<Vec<u8>>,
+    /// What `restore` was given.
+    pub restored: Mutex<Option<Vec<u8>>>,
+}
+
+impl MockGic {
+    /// SPI `intid`'s level.
+    pub fn level(&self, intid: u32) -> bool {
+        self.levels.lock().unwrap().get(&intid).copied().unwrap_or(false)
+    }
+}
+
+impl IrqSink for MockGic {
+    fn set_irq_level(&self, intid: u32, level: bool) {
+        self.levels.lock().unwrap().insert(intid, level);
+    }
+}
+
+impl KernelGic for MockGic {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(self.state.lock().unwrap().clone())
+    }
+
+    fn restore(&self, data: &[u8]) -> Result<()> {
+        *self.restored.lock().unwrap() = Some(data.to_vec());
+        Ok(())
+    }
 }
 
 /// A backend whose vCPUs replay scripts. Clones share everything, so a test can keep one
@@ -130,6 +179,11 @@ pub struct MockHypervisor {
     mapped: Arc<AtomicBool>,
     /// What's mapped besides RAM.
     pub mapper: Arc<MockMapper>,
+    /// Its own GIC, which `create_gic` hands out if `has_gic`.
+    pub gic: Arc<MockGic>,
+    has_gic: Arc<AtomicBool>,
+    el2: Arc<AtomicBool>,
+    clock: Arc<AtomicUsize>,
 }
 
 impl MockHypervisor {
@@ -137,6 +191,18 @@ impl MockHypervisor {
     pub fn new(scripts: Vec<Vec<Step>>) -> MockHypervisor {
         let scripts = scripts.into_iter().map(VecDeque::from).enumerate().collect();
         MockHypervisor { scripts: Arc::new(Mutex::new(scripts)), ..Default::default() }
+    }
+
+    /// Give the backend a GIC of its own.
+    pub fn with_gic(self) -> MockHypervisor {
+        self.has_gic.store(true, Ordering::SeqCst);
+        self
+    }
+
+    /// Give the backend EL2 (and a GIC, which nested virtualization needs).
+    pub fn with_el2(self) -> MockHypervisor {
+        self.el2.store(true, Ordering::SeqCst);
+        self.with_gic()
     }
 
     /// The state of vCPU `index`, once it has been created.
@@ -198,9 +264,10 @@ impl Hypervisor for MockHypervisor {
 
     fn create_vcpu(&self, index: usize) -> Result<MockVcpu> {
         let script = self.scripts.lock().unwrap().remove(&index).unwrap_or_default();
-        let state = Arc::new(Mutex::new(MockState::default()));
+        let created_at = self.clock.fetch_add(1, Ordering::SeqCst);
+        let state = Arc::new(Mutex::new(MockState { created_at, ..MockState::default() }));
         self.states.lock().unwrap().insert(index, state.clone());
-        Ok(MockVcpu { index, script, state })
+        Ok(MockVcpu { index, script, state, clock: self.clock.clone() })
     }
 
     fn counter(&self) -> u64 {
@@ -218,6 +285,17 @@ impl Hypervisor for MockHypervisor {
     fn max_vcpus(&self) -> usize {
         64
     }
+
+    fn create_gic(&self, _distributor: u64, _redistributors: u64) -> Result<Arc<dyn KernelGic>> {
+        if !self.has_gic.load(Ordering::SeqCst) {
+            return Err(Error::Config("the mock has no GIC".into()));
+        }
+        Ok(self.gic.clone())
+    }
+
+    fn el2(&self) -> bool {
+        self.el2.load(Ordering::SeqCst)
+    }
 }
 
 /// A vCPU that replays its script.
@@ -225,6 +303,7 @@ pub struct MockVcpu {
     index: usize,
     script: VecDeque<Step>,
     state: Arc<Mutex<MockState>>,
+    clock: Arc<AtomicUsize>,
 }
 
 impl Vcpu for MockVcpu {
@@ -235,6 +314,9 @@ impl Vcpu for MockVcpu {
             .ok_or_else(|| Error::Guest(format!("mock vCPU {} ran out of script", self.index)))?;
         let mut state = self.state.lock().unwrap();
         state.runs += 1;
+        if state.first_run_at.is_none() {
+            state.first_run_at = Some(self.clock.fetch_add(1, Ordering::SeqCst));
+        }
         for (reg, value) in step.regs {
             state.regs.insert(reg, value);
         }
@@ -287,6 +369,15 @@ impl Vcpu for MockVcpu {
 
     fn kicker(&self) -> Arc<dyn Kick> {
         Arc::new(MockKicker(self.state.clone()))
+    }
+
+    fn gic_cpu_regs(&self) -> Result<Vec<(u16, u64)>> {
+        Ok(self.state.lock().unwrap().gic_cpu.clone())
+    }
+
+    fn set_gic_cpu_regs(&mut self, regs: &[(u16, u64)]) -> Result<()> {
+        self.state.lock().unwrap().gic_cpu = regs.to_vec();
+        Ok(())
     }
 }
 

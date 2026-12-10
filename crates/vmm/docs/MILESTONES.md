@@ -15,7 +15,7 @@ its own commit.
 | M7 | Firmware boot: UEFI, so installer ISOs boot | ✅ Done |
 | M8 | Suspend to disk and snapshots | ✅ Done |
 | M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | ⏳ 9a–9c done, 9d to do |
-| M10 | Audio, clipboard, nested virtualization, 3D graphics | ⏳ In progress (10a, 10b done) |
+| M10 | Audio, clipboard, nested virtualization, 3D graphics | ⏳ In progress (10a, 10b done, 10c in part) |
 
 ## M0: scaffold ✅
 
@@ -254,6 +254,28 @@ Done in stages, like M9:
   the guest pastes what the Mac had at boot and what it copies later, the Mac gets what
   the guest copies, and both still work after a suspend and resume in a new process.
   Only text is shared so far, not images or files.
-- 10c, nested virtualization: EL2 for the guest on M3 and newer Macs with macOS 15. Needs
-  such a Mac to test (the one M10 started on is an M2).
+- **10c, nested virtualization**, in two parts:
+  - **Hypervisor.framework's GIC ✅**: nested guests can only take interrupts through the
+    framework's in-kernel GICv3 (macOS 15), so the VMM can now use it in place of its own
+    (`VmSpec::gic`, `GicKind::Hypervisor`; `hypervisor::KernelGic`, created with
+    `Hypervisor::create_gic`). Its functions are looked up with `dlsym`, so Ferro still
+    loads on macOS 14, where the emulated GIC stays. Device interrupts go to
+    `hv_gic_set_spi`; the GIC's registers, the timer's interrupts and `WFI` stay in the
+    kernel. vCPUs are created in index order, each with its MPIDR set before the next, and
+    none runs until all exist: the framework gives out redistributors in creation order
+    (found the hard way: about one firmware boot in three hung, with vCPU 0's timer
+    interrupt enabled on vCPU 1's redistributor). Suspend saves the GIC's state and each
+    vCPU's ICC registers (the state file format is now version 2). The Ferro engine uses
+    it whenever the Mac has it (`FERRO_VMM_GIC=emulated` or `hv` to choose).
+    Tested on an M2 with the installed Alpine: firmware boots (15 in a row), with the
+    device tree and with ACPI, 2 and 4 vCPUs (timer and IPIs on each), disk, network and
+    sound interrupts, and suspend and resume. 4 KiB direct disk reads are 3 to 4 times
+    faster than with the emulated GIC.
+  - **EL2 (written, not yet run)**: `Hvf::with_el2` creates the VM with EL2 when
+    `hv_vm_config_get_el2_supported` says the Mac can (an M3 or newer); `VmSpec::nested`
+    starts vCPUs at EL2h, calls PSCI by SMC, and names the GIC's maintenance interrupt in
+    the device tree and the MADT. The Ferro engine does when the VM's **Nested
+    virtualization** setting is on, now shown for the Ferro engine too. On the M2 it's
+    refused with a clear message, as it should be; running KVM in a guest needs an M3 or
+    newer Mac to test. Saving a nested VM is refused until its EL2 state is saved too.
 - 10d, 3D graphics: virtio-gpu's Venus path to Metal.

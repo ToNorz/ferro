@@ -132,6 +132,10 @@ pub mod icc {
 /// exceptions masked, as the Linux boot protocol requires.
 pub const PSTATE_EL1H_MASKED: u64 = 0x3c5;
 
+/// `PSTATE` for EL2 using SP_EL2, with the same exceptions masked: where a guest with
+/// nested virtualization starts.
+pub const PSTATE_EL2H_MASKED: u64 = 0x3c9;
+
 /// The affinity fields of vCPU `index`'s MPIDR: 16 vCPUs per cluster (Aff0), clusters
 /// numbered in Aff1. This is also the vCPU's `reg` in the device tree and the target
 /// PSCI `CPU_ON` takes.

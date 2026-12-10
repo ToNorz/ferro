@@ -45,6 +45,10 @@ to the guest with a device tree.
 - Clipboard sharing with the guest's SPICE agent (`spice-vdagent`), over a virtio-console
   port, through `clipboard::Clipboard`.
 
+- Hypervisor.framework's own GICv3 on macOS 15 (much faster interrupts), or the VMM's
+  emulated one, which also runs on macOS 14. Nested virtualization (EL2 for the guest) on
+  M3 and newer Macs is written but not yet tested.
+
 Not yet: Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
@@ -73,6 +77,8 @@ let spec = VmSpec {
     usb_storage: Vec::new(),
     sound: None,
     clipboard: None,
+    gic: ferro_vmm::GicKind::Emulated,
+    nested: false,
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -104,8 +110,8 @@ src/
   layout.rs           the guest physical memory map
   entropy.rs          random bytes from the host (device tree seeds, virtio-rng)
   hypervisor/         the backend abstraction
-    mod.rs              Hypervisor and Vcpu traits
-    hvf/                Hypervisor.framework: raw bindings and the backend
+    mod.rs              Hypervisor, Vcpu and KernelGic traits
+    hvf/                Hypervisor.framework: raw bindings, the backend, its GIC (macOS 15)
     mock.rs             a scripted backend for tests
   arch/aarch64/       everything specific to ARM64
     sysreg.rs           system register encodings

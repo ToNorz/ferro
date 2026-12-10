@@ -53,6 +53,24 @@ pub struct VmSpec {
     /// A clipboard shared with the guest's SPICE agent (`spice-vdagent`), over a
     /// virtio-console port.
     pub clipboard: Option<Arc<Clipboard>>,
+    /// Which GIC the guest gets.
+    pub gic: GicKind,
+    /// Give the vCPUs EL2, so the guest can run VMs of its own. The hypervisor must have
+    /// been created with EL2 (`Hvf::with_el2`), and the VM gets the hypervisor's GIC
+    /// whatever [`VmSpec::gic`] says.
+    pub nested: bool,
+}
+
+/// The interrupt controller a VM gets. Both are a GICv3 at the same addresses, so the guest
+/// can't tell them apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GicKind {
+    /// The VMM's own (`devices::gic`), which works on every macOS Ferro supports.
+    #[default]
+    Emulated,
+    /// The hypervisor's (Hypervisor.framework's, from macOS 15): its registers and the
+    /// guest's waits for interrupts never leave the kernel. Nested virtualization needs it.
+    Hypervisor,
 }
 
 /// A disk backed by a raw image file.
@@ -134,6 +152,11 @@ impl std::fmt::Debug for ConsoleSpec {
 }
 
 impl VmSpec {
+    /// The GIC the VM actually gets.
+    pub(crate) fn gic_kind(&self) -> GicKind {
+        if self.nested { GicKind::Hypervisor } else { self.gic }
+    }
+
     /// How many USB HID devices come before the DVD drives on the XHCI controller's ports.
     pub(crate) fn usb_hid_count(&self) -> usize {
         if self.display.is_some() && self.usb_input { 2 } else { 0 }
@@ -219,6 +242,8 @@ pub(crate) mod tests {
             usb_storage: Vec::new(),
             sound: None,
             clipboard: None,
+            gic: GicKind::Emulated,
+            nested: false,
         }
     }
 

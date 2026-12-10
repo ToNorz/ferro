@@ -187,7 +187,7 @@ fn delivers_the_virtual_timer_through_the_gic() {
         system_off(),
     ]]);
     let vm = Vm::new(hv.clone(), spec(1)).unwrap();
-    boot_gic(&vm.machine.gic, 1);
+    boot_gic(vm.machine.irqchip.emulated().unwrap(), 1);
     assert_eq!(vm.run().unwrap(), ExitReason::PowerOff);
 
     let state = hv.state(0);
@@ -301,4 +301,75 @@ fn the_power_button_is_pressed_then_released() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!pin(&m), "released");
+}
+
+#[test]
+fn the_hypervisors_gic_takes_device_interrupts_and_waits_for_them() {
+    use crate::devices::bus::MmioDevice;
+    let hv = MockHypervisor::new(vec![vec![
+        // Not on the bus: the hypervisor handles the GIC's registers.
+        Step::mmio_read(layout::GIC_DIST_BASE + 4, 4),
+        // Returns at once: the hypervisor waits in WFI itself.
+        Step::wfi(),
+        system_off(),
+    ]])
+    .with_gic();
+    let mut s = spec(1);
+    s.gic = GicKind::Hypervisor;
+    let vm = Vm::new(hv.clone(), s).unwrap();
+    assert!(vm.machine.irqchip.emulated().is_none());
+    // A device's interrupt goes to the hypervisor's GIC: the PL011's receive interrupt.
+    vm.machine.uart.lock().unwrap().write(0x38, &(1u32 << 4).to_le_bytes());
+    vm.handle().console_input(b"x");
+    assert!(hv.gic.level(layout::spi_intid(layout::spi::UART)));
+    assert_eq!(vm.run().unwrap(), ExitReason::PowerOff);
+    let state = hv.state(0);
+    let state = state.lock().unwrap();
+    assert!(state.irq_history.is_empty(), "the VMM never drives the vCPU's IRQ line");
+    assert_eq!(state.regs[&Reg::X(2)], 0, "the unmapped read reads as zero");
+}
+
+#[test]
+fn the_hypervisors_gic_creates_every_vcpu_in_order_before_any_runs() {
+    // Its topology is fixed once a vCPU runs, so vCPU 0 waits for the others to exist; and
+    // it hands out redistributors in creation order, so they're created in index order.
+    for _ in 0..20 {
+        let hv = MockHypervisor::new(vec![vec![system_off()]]).with_gic();
+        let mut s = spec(4);
+        s.gic = GicKind::Hypervisor;
+        assert_eq!(Vm::new(hv.clone(), s).and_then(Vm::run).unwrap(), ExitReason::PowerOff);
+        let first_run = hv.state(0).lock().unwrap().first_run_at.unwrap();
+        for cpu in 1..4 {
+            let created = hv.state(cpu).lock().unwrap().created_at;
+            assert!(created < first_run, "vCPU {cpu} created first");
+            assert!(
+                hv.state(cpu - 1).lock().unwrap().created_at < created,
+                "vCPU {cpu} created after vCPU {}",
+                cpu - 1
+            );
+        }
+    }
+}
+
+#[test]
+fn the_hypervisors_gic_needs_a_hypervisor_with_one() {
+    let mut s = spec(1);
+    s.gic = GicKind::Hypervisor;
+    assert!(Vm::new(MockHypervisor::new(vec![]), s).is_err());
+}
+
+#[test]
+fn nested_guests_start_at_el2_and_call_psci_with_smc() {
+    let mut s = spec(1);
+    s.nested = true;
+    assert!(Vm::new(MockHypervisor::new(vec![vec![]]).with_gic(), s).is_err(), "the hypervisor has no EL2");
+
+    let hv = MockHypervisor::new(vec![vec![Step::smc([fid::SYSTEM_OFF as u64, 0, 0, 0])]]).with_el2();
+    let mut s = spec(1);
+    s.nested = true;
+    let vm = Vm::new(hv.clone(), s).unwrap();
+    assert!(vm.machine.irqchip.emulated().is_none(), "nested virtualization takes the hypervisor's GIC");
+    assert_eq!(vm.run().unwrap(), ExitReason::PowerOff);
+    let cpsr = writes(&hv, 0).into_iter().find(|(r, _)| *r == Reg::Cpsr).unwrap().1;
+    assert_eq!(cpsr, 0x3c9, "EL2h, interrupts masked");
 }

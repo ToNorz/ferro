@@ -6,16 +6,21 @@
 //!
 //! The process needs the `com.apple.security.hypervisor` entitlement, or every call fails
 //! with `HV_DENIED`.
+//!
+//! From macOS 15 the VM can have Hypervisor.framework's own GIC ([`gic`]), and on M3 and
+//! newer chips its vCPUs can have EL2 ([`Hvf::with_el2`]), for nested virtualization.
 
 mod ffi;
+mod gic;
 
 use std::marker::PhantomData;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use self::ffi::*;
-use super::{Access, ExceptionExit, Hypervisor, Kick, MemoryMapper, Reg, Vcpu, VcpuExit};
+use self::gic::{Api, HvGic};
+use super::{Access, ExceptionExit, Hypervisor, KernelGic, Kick, MemoryMapper, Reg, Vcpu, VcpuExit};
 use crate::arch::aarch64::sysreg::SysReg;
 use crate::memory::GuestMemory;
 use crate::{Error, Result};
@@ -34,16 +39,63 @@ pub struct Hvf {
     vtimer_offset: u64,
     counter_frequency: u64,
     max_vcpus: usize,
+    /// The framework's GIC, once [`Hypervisor::create_gic`] has made it.
+    gic: OnceLock<Arc<HvGic>>,
+    /// Whether vCPUs have EL2.
+    el2: bool,
 }
 
 impl Hvf {
     /// Create the VM. Fails if this process already has one.
     pub fn new() -> Result<Hvf> {
+        Hvf::create(false)
+    }
+
+    /// Create the VM with EL2 for its vCPUs, so the guest can run VMs of its own (nested
+    /// virtualization). Needs macOS 15 and an M3 or newer chip, and the VM needs the
+    /// framework's GIC.
+    pub fn with_el2() -> Result<Hvf> {
+        if !Hvf::el2_supported() {
+            return Err(Error::Config(
+                "nested virtualization needs a Mac with an M3 chip or newer, on macOS 15 or later".into(),
+            ));
+        }
+        Hvf::create(true)
+    }
+
+    /// Whether this Mac can give vCPUs EL2.
+    pub fn el2_supported() -> bool {
+        let Some(api) = Api::get() else { return false };
+        let mut supported = false;
+        // SAFETY: `supported` is a valid out-pointer.
+        unsafe { (api.vm_config_get_el2_supported)(&mut supported) == HV_SUCCESS && supported }
+    }
+
+    /// Whether this Mac has Hypervisor.framework's GIC (macOS 15).
+    pub fn gic_supported() -> bool {
+        Api::get().is_some()
+    }
+
+    fn create(el2: bool) -> Result<Hvf> {
         if VM_EXISTS.swap(true, Ordering::SeqCst) {
             return Err(Error::Config("this process already runs a VM; Hypervisor.framework allows one".into()));
         }
-        // SAFETY: NULL asks for the default configuration.
-        if let Err(e) = check("hv_vm_create", unsafe { hv_vm_create(ptr::null_mut()) }) {
+        let created = if el2 {
+            let api = Api::require("EL2")?;
+            // SAFETY: creating a configuration object has no preconditions.
+            let config = unsafe { (api.vm_config_create)() };
+            // SAFETY: `config` is a live VM configuration (or NULL, which the calls refuse).
+            let result = unsafe {
+                check("hv_vm_config_set_el2_enabled", (api.vm_config_set_el2_enabled)(config, true))
+                    .and_then(|()| check("hv_vm_create", hv_vm_create(config)))
+            };
+            gic::release(config);
+            result
+        } else {
+            // SAFETY: NULL asks for the default configuration.
+            check("hv_vm_create", unsafe { hv_vm_create(ptr::null_mut()) })
+        };
+        if let Err(e) = created {
             VM_EXISTS.store(false, Ordering::SeqCst);
             return Err(e);
         }
@@ -64,7 +116,7 @@ impl Hvf {
         };
         // SAFETY: no preconditions.
         let vtimer_offset = unsafe { mach_absolute_time() };
-        Ok(Hvf { vtimer_offset, counter_frequency, max_vcpus })
+        Ok(Hvf { vtimer_offset, counter_frequency, max_vcpus, gic: OnceLock::new(), el2 })
     }
 }
 
@@ -126,12 +178,22 @@ impl Hypervisor for Hvf {
         check("hv_vm_unmap", unsafe { hv_vm_unmap(mem.base(), mem.size() as usize) })
     }
 
+    fn create_gic(&self, distributor: u64, redistributors: u64) -> Result<Arc<dyn KernelGic>> {
+        let gic = Arc::new(HvGic::create(distributor, redistributors)?);
+        self.gic.set(gic.clone()).map_err(|_| Error::Config("the VM already has a GIC".into()))?;
+        Ok(gic)
+    }
+
+    fn el2(&self) -> bool {
+        self.el2
+    }
+
     fn create_vcpu(&self, _index: usize) -> Result<HvfVcpu> {
         let mut id: hv_vcpu_t = 0;
         let mut exit: *const hv_vcpu_exit_t = ptr::null();
         // SAFETY: both out-pointers are valid; NULL asks for the default configuration.
         check("hv_vcpu_create", unsafe { hv_vcpu_create(&mut id, &mut exit, ptr::null_mut()) })?;
-        let vcpu = HvfVcpu { id, exit, _not_send: PhantomData };
+        let vcpu = HvfVcpu { id, exit, gic: self.gic.get().cloned(), _not_send: PhantomData };
         // SAFETY: `id` is a vCPU this thread owns.
         check("hv_vcpu_set_vtimer_offset", unsafe { hv_vcpu_set_vtimer_offset(id, self.vtimer_offset) })?;
         Ok(vcpu)
@@ -161,6 +223,8 @@ pub struct HvfVcpu {
     id: hv_vcpu_t,
     /// Where the framework writes why the vCPU exited. Valid while the vCPU exists.
     exit: *const hv_vcpu_exit_t,
+    /// The framework's GIC, if the VM has it.
+    gic: Option<Arc<HvGic>>,
     /// vCPUs must stay on their thread; the raw pointer above already makes this `!Send`,
     /// but say so explicitly.
     _not_send: PhantomData<*const ()>,
@@ -248,6 +312,14 @@ impl Vcpu for HvfVcpu {
 
     fn kicker(&self) -> Arc<dyn Kick> {
         Arc::new(HvfKicker { id: self.id })
+    }
+
+    fn gic_cpu_regs(&self) -> Result<Vec<(u16, u64)>> {
+        self.gic.as_ref().map_or(Ok(Vec::new()), |gic| gic.cpu_regs(self.id))
+    }
+
+    fn set_gic_cpu_regs(&mut self, regs: &[(u16, u64)]) -> Result<()> {
+        self.gic.as_ref().map_or(Ok(()), |gic| gic.set_cpu_regs(self.id, regs))
     }
 }
 

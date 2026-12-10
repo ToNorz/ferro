@@ -118,8 +118,34 @@ where.
 
 ## Interrupts
 
-There is no GIC on Apple Silicon for guests to use. Hypervisor.framework offers one in the
-kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a GICv3:
+The guest gets a GICv3 at the same addresses either way (`VmSpec::gic`): Hypervisor.framework's
+own, from macOS 15, or the VMM's emulation, which works on macOS 14 too. The Ferro engine
+uses the framework's whenever the Mac has it.
+
+### Hypervisor.framework's GIC
+
+`hypervisor::KernelGic`, made by `Hypervisor::create_gic` before any vCPU exists
+(`hypervisor/hvf/gic.rs`, whose macOS 15 functions are looked up at run time so the binary
+still loads on macOS 14):
+
+- The distributor, redistributors and CPU interface never exit to the VMM, the guest's
+  timer interrupts are delivered in the kernel, and a vCPU's `WFI` waits there for an
+  interrupt. Devices set its SPIs (`hv_gic_set_spi`) from any thread. That makes
+  interrupt-heavy work several times faster: 4 KiB direct reads from a virtio disk went
+  from 70 to 100 MB/s to 315 to 340 MB/s.
+- Its topology is fixed once a vCPU runs, and it gives out redistributors in the order
+  vCPUs are created, while guests find theirs by MPIDR affinity. So vCPUs are created one
+  after another in index order, each setting its MPIDR before the next, and none runs
+  until all exist (`Machine::wait_to_create_vcpu`, `Machine::vcpus_created`). Created out
+  of order, vCPU 0 got vCPU 1's redistributor and firmware never saw its timer.
+- Suspend saves its state (`hv_gic_state`) and each vCPU's `ICC_*` registers; on resume
+  the state goes back once every vCPU exists, before any runs.
+- It's the only GIC that can give a guest hypervisor a virtual GIC (ICH registers), so
+  nested virtualization needs it.
+
+### The VMM's GIC
+
+`devices/gic` emulates a GICv3:
 
 - The **distributor** and **redistributors** are MMIO devices like any other.
 - The **CPU interface** is system registers (`ICC_IAR1_EL1`, `ICC_EOIR1_EL1`,
@@ -135,7 +161,8 @@ kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a G
 
 - The guest's virtual counter is the host's counter (`mach_absolute_time`) minus an
   offset taken at boot, so the guest's clock starts near zero.
-- The guest programs its virtual timer directly. When it fires, Hypervisor.framework
+- The guest programs its virtual timer directly. With Hypervisor.framework's GIC, the
+  kernel delivers its interrupt. With the VMM's, when it fires, Hypervisor.framework
   masks it and exits; the VMM raises PPI 27. After each exit while it's masked, the VMM
   checks whether the guest has dealt with it (`CNTV_CTL_EL0`), lowers the interrupt and
   unmasks the timer, the same scheme QEMU uses.
@@ -283,6 +310,17 @@ every vCPU still, `save_state` writes the vCPUs, the GIC, each bus device's
 and RAM's non-zero chunks. `Vm::restore` builds the machine from the same spec as usual,
 puts all of that back over it, and starts each vCPU from its saved registers instead of
 from reset.
+
+## Nested virtualization
+
+With `VmSpec::nested`, the VM is created with EL2 (`Hvf::with_el2`, macOS 15 on an M3 or
+newer) and gets Hypervisor.framework's GIC. vCPUs start at EL2h, so a Linux guest boots
+as a hypervisor and can run KVM. PSCI is then called with `SMC`, since a guest at EL2
+that made an `HVC` would call its own vectors; the device tree's `psci` node and the
+FADT say so. The device tree's GIC node and the MADT's GICC entries name the GIC's
+maintenance interrupt (PPI 9, ID 25), which KVM needs, and the timer's EL2 interrupt
+(PPI 10) is already listed. Saving such a VM is refused for now (its EL2 registers and the
+GIC's ICH registers aren't saved).
 
 ## Lifecycle
 

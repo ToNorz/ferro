@@ -12,9 +12,10 @@ pub mod mock;
 
 use std::sync::Arc;
 
-use crate::Result;
 use crate::arch::aarch64::sysreg::SysReg;
+use crate::devices::irq::IrqSink;
 use crate::memory::GuestMemory;
+use crate::{Error, Result};
 
 /// A general-purpose or special register of a vCPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,6 +86,29 @@ pub trait Vcpu {
     fn set_vtimer_masked(&mut self, masked: bool) -> Result<()>;
     /// A handle other threads can use to make this vCPU exit.
     fn kicker(&self) -> Arc<dyn Kick>;
+    /// The CPU interface registers of the hypervisor's own GIC (see [`KernelGic`]), as
+    /// (encoding, value), for suspend. Empty without one.
+    fn gic_cpu_regs(&self) -> Result<Vec<(u16, u64)>> {
+        Ok(Vec::new())
+    }
+    /// Put back what [`Vcpu::gic_cpu_regs`] read.
+    fn set_gic_cpu_regs(&mut self, _regs: &[(u16, u64)]) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// A GICv3 the hypervisor runs itself (Hypervisor.framework's, from macOS 15), in place of
+/// the VMM's own (`devices::gic`). Its distributor, redistributors and CPU interface never
+/// exit to the VMM, it delivers the guest's timer interrupts itself, and vCPUs wait for
+/// interrupts in the hypervisor. It's also the only way to give a guest hypervisor
+/// (nested virtualization) a virtual GIC. Devices drive its SPIs through [`IrqSink`].
+pub trait KernelGic: IrqSink {
+    /// The distributor's and redistributors' state, for suspend. Call while every vCPU is
+    /// stopped.
+    fn save(&self) -> Result<Vec<u8>>;
+    /// Put back what [`KernelGic::save`] returned. Call once every vCPU has been created,
+    /// before any runs.
+    fn restore(&self, data: &[u8]) -> Result<()>;
 }
 
 /// How the guest may use a mapped region.
@@ -139,4 +163,13 @@ pub trait Hypervisor: Sync {
     fn counter_frequency(&self) -> u64;
     /// The most vCPUs this hypervisor can give a VM.
     fn max_vcpus(&self) -> usize;
+    /// Create the hypervisor's own GICv3, with its distributor and redistributors at these
+    /// guest addresses. Must come before any vCPU is created.
+    fn create_gic(&self, _distributor: u64, _redistributors: u64) -> Result<Arc<dyn KernelGic>> {
+        Err(Error::Config("this hypervisor has no GIC of its own".into()))
+    }
+    /// Whether the VM's vCPUs have EL2, so the guest can be a hypervisor itself.
+    fn el2(&self) -> bool {
+        false
+    }
 }

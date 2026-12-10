@@ -49,6 +49,10 @@ pub struct MachineDescription<'a> {
     pub virtio_slots: usize,
     /// Whether the machine has flash (for firmware boot).
     pub flash: bool,
+    /// Whether the vCPUs have EL2 (nested virtualization): PSCI is then called with SMC
+    /// (a guest at EL2 can't make an HVC to the VMM: it would go to its own vectors), and
+    /// the GIC lists its maintenance interrupt.
+    pub nested: bool,
 }
 
 /// Build the device tree blob.
@@ -68,8 +72,8 @@ pub fn build(m: &MachineDescription) -> Result<Vec<u8>> {
         fw_cfg(&mut fdt)?;
     }
     cpus(&mut fdt, m.cpus)?;
-    psci(&mut fdt)?;
-    gic(&mut fdt, m.cpus)?;
+    psci(&mut fdt, m.nested)?;
+    gic(&mut fdt, m.cpus, m.nested)?;
     timer(&mut fdt)?;
     clock(&mut fdt)?;
     primecell(&mut fdt, "pl011", layout::UART_BASE, spi::UART, &["uartclk", "apb_pclk"])?;
@@ -204,14 +208,14 @@ fn cpus(fdt: &mut FdtWriter, count: usize) -> Result<()> {
     Ok(fdt.end_node(node)?)
 }
 
-fn psci(fdt: &mut FdtWriter) -> Result<()> {
+fn psci(fdt: &mut FdtWriter, nested: bool) -> Result<()> {
     let node = fdt.begin_node("psci")?;
     fdt.property_string_list("compatible", vec!["arm,psci-1.0".into(), "arm,psci-0.2".into()])?;
-    fdt.property_string("method", "hvc")?;
+    fdt.property_string("method", if nested { "smc" } else { "hvc" })?;
     Ok(fdt.end_node(node)?)
 }
 
-fn gic(fdt: &mut FdtWriter, cpus: usize) -> Result<()> {
+fn gic(fdt: &mut FdtWriter, cpus: usize, nested: bool) -> Result<()> {
     let node = fdt.begin_node(&format!("intc@{:x}", layout::GIC_DIST_BASE))?;
     fdt.property_string("compatible", "arm,gic-v3")?;
     fdt.property_null("interrupt-controller")?;
@@ -224,6 +228,9 @@ fn gic(fdt: &mut FdtWriter, cpus: usize) -> Result<()> {
         "reg",
         &[layout::GIC_DIST_BASE, layout::GIC_DIST_SIZE, layout::GIC_REDIST_BASE, redist_size],
     )?;
+    if nested {
+        fdt.property_array_u32("interrupts", &[irq::TYPE_PPI, timer::GIC_MAINTENANCE_PPI, irq::LEVEL_HIGH])?;
+    }
     fdt.property_phandle(phandle::GIC)?;
     Ok(fdt.end_node(node)?)
 }
@@ -364,6 +371,7 @@ pub(crate) mod tests {
             rng_seed: [7; 32],
             virtio_slots: 2,
             flash: false,
+            nested: false,
         }
     }
 
@@ -413,5 +421,16 @@ pub(crate) mod tests {
         let tree = parse(&build(&m).unwrap());
         assert!(!tree["/chosen"].contains_key("linux,initrd-start"));
         assert_eq!(cells(&tree["/intc@8000000"]["reg"])[7], 0x2_0000);
+    }
+
+    #[test]
+    fn nested_machines_call_psci_with_smc_and_list_the_maintenance_interrupt() {
+        let tree = parse(&build(&sample()).unwrap());
+        assert!(!tree["/intc@8000000"].contains_key("interrupts"));
+        let mut m = sample();
+        m.nested = true;
+        let tree = parse(&build(&m).unwrap());
+        assert_eq!(tree["/psci"]["method"], b"smc\0");
+        assert_eq!(cells(&tree["/intc@8000000"]["interrupts"]), [1, 9, 4], "PPI 9 (ID 25), level high");
     }
 }

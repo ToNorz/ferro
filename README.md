@@ -283,6 +283,10 @@ separate engine, so the Apple and QEMU engines work as before.
   its microphone if **Microphone** is on too.
 - With **Clipboard** on, text copied on the Mac can be pasted in the guest and the other way
   round, through `spice-vdagent` in the guest, as on the Apple engine.
+- On macOS 15 and later the guest gets Hypervisor.framework's own interrupt controller,
+  which makes interrupt-heavy work (disk and network I/O) much faster. `FERRO_VMM_GIC=emulated`
+  goes back to the VMM's own.
+- **Nested virtualization** (on M3 and newer Macs) is wired up but not yet tested.
 - **Suspend** saves the VM to disk and starting it again resumes it, as on the other
   engines; snapshots of a suspended VM keep its session. Network connections don't
   survive a suspend, but the guest keeps its address. See the
