@@ -17,6 +17,7 @@
 //! |---|---|
 //! | [`hypervisor`] | The backend traits, and the Hypervisor.framework backend |
 //! | [`audio`] | Audio backends for the virtio sound card: Core Audio |
+//! | [`clipboard`] | Clipboard sharing with the guest's SPICE agent |
 //! | [`arch`] | ARM64 specifics: exception syndromes, system registers, PSCI, timer, boot, device tree |
 //! | [`devices`] | Device models: the bus, GICv3, PL011 UART, PL031 RTC, PL061 GPIO, virtio |
 //! | [`display`] | The guest's screen and input: what the host's window shows and sends |
@@ -32,6 +33,7 @@
 
 pub mod arch;
 pub mod audio;
+pub mod clipboard;
 pub mod devices;
 pub mod display;
 mod entropy;

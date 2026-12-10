@@ -25,6 +25,7 @@ use crate::devices::ramfb::{self, Ramfb};
 use crate::devices::usb::{Hid, HidInput, HidKind, UsbDevice};
 use crate::devices::usb_storage::UsbCdrom;
 use crate::devices::virtio::block::Block;
+use crate::devices::virtio::console::Console;
 use crate::devices::virtio::fs::Fs;
 use crate::devices::virtio::gpu::Gpu;
 use crate::devices::virtio::input::{self, Input, InputEvent, InputEvents, Kind as InputKind};
@@ -488,7 +489,8 @@ impl<H: Hypervisor> Vm<H> {
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 
         // virtio devices take slots from 0 up: disks in order, then the entropy source, the
-        // network card, shared folders, the display's GPU, keyboard and tablet, and the sound card.
+        // network card, shared folders, the display's GPU, keyboard and tablet, the sound card and
+        // the clipboard's console.
         // Devices with work that arrives from another thread get a waker attached to their transport.
         let mut virtio: Vec<(Box<dyn VirtioDevice>, Option<DeviceWaker>)> = Vec::new();
         for (i, disk) in spec.disks.iter().enumerate() {
@@ -522,6 +524,11 @@ impl<H: Hypervisor> Vm<H> {
             let card = Sound::new(sound)?;
             let waker = card.waker();
             virtio.push((Box::new(card), Some(waker)));
+        }
+        if let Some(clipboard) = &spec.clipboard {
+            let console = Console::new(clipboard.clone())?;
+            let waker = console.waker();
+            virtio.push((Box::new(console), Some(waker)));
         }
         let virtio_slots = virtio.len();
         let gate = Arc::new(WorkGate::default());

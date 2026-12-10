@@ -14,6 +14,7 @@
 //! thread of its own and AppKit on the main thread.
 
 mod keymap;
+mod pasteboard;
 mod window;
 
 use std::fs::{self, File};
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use ferro_vmm::audio::{CoreAudio, SoundSpec};
+use ferro_vmm::clipboard::Clipboard;
 use ferro_vmm::display::Screen;
 use ferro_vmm::fs::{FsSpec, SharedDir};
 use ferro_vmm::net::{NetSpec, Slirp};
@@ -304,6 +306,7 @@ impl Boot {
             usb_storage,
             // Sound through the Mac's default devices; the microphone only if allowed.
             sound: cfg.audio.then(|| SoundSpec { backend: Arc::new(CoreAudio), input: cfg.microphone }),
+            clipboard: None,
         }
     }
 }
@@ -389,9 +392,14 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     log::set_logger(&LOGGER).map(|()| log::set_max_level(log_level())).ok();
     let control = Arc::new(Control { state_path: state_path.clone(), ..Control::default() });
     start_signal_thread(control.clone())?;
+    // The clipboard, shared with the guest's SPICE agent (spice-vdagent), outlives each boot.
+    let clipboard = cfg.clipboard.then(Clipboard::new);
     if headless {
         start_stdin_thread(control.clone())?;
-        let result = run_vm(&bundle, &boot, &control, None, resume);
+        if let Some(clipboard) = &clipboard {
+            pasteboard::start_thread(clipboard.clone())?;
+        }
+        let result = run_vm(&bundle, &boot, &control, None, clipboard, resume);
         drop(lock);
         return result;
     }
@@ -402,8 +410,11 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     let name = cfg.name.clone();
     let vm_control = control.clone();
     let vm_screen = screen.clone();
+    if let Some(clipboard) = &clipboard {
+        pasteboard::start_timer(clipboard.clone());
+    }
     std::thread::Builder::new().name("vm".into()).spawn(move || {
-        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen), resume);
+        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen), clipboard, resume);
         drop(lock);
         if let Err(e) = result {
             eprintln!("error: {e:#}");
@@ -415,7 +426,14 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
 }
 
 /// Boot the VM, again after every guest restart, until it powers off or is stopped.
-fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen>, resume: bool) -> Result<()> {
+fn run_vm(
+    bundle: &Bundle,
+    boot: &Boot,
+    control: &Control,
+    screen: Option<Screen>,
+    clipboard: Option<Arc<Clipboard>>,
+    resume: bool,
+) -> Result<()> {
     let cfg = &bundle.config;
     // Resume only the first boot; a guest restart after that boots afresh.
     let mut resume_from = resume.then(|| control.state_path.clone());
@@ -436,6 +454,7 @@ fn run_vm(bundle: &Bundle, boot: &Boot, control: &Control, screen: Option<Screen
         spec.net = network(cfg)?.map(|(net, _)| net);
         spec.display = screen.clone();
         spec.filesystems = shared_folders(cfg);
+        spec.clipboard = clipboard.clone();
         let exit = boot_once(spec, control, resume_from.take().as_deref())?;
         if control.suspended.load(Ordering::SeqCst) {
             status("suspended; starting it again resumes it");

@@ -15,7 +15,7 @@ its own commit.
 | M7 | Firmware boot: UEFI, so installer ISOs boot | ✅ Done |
 | M8 | Suspend to disk and snapshots | ✅ Done |
 | M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | ⏳ 9a–9c done, 9d to do |
-| M10 | Audio, clipboard, nested virtualization, 3D graphics | ⏳ In progress (10a done) |
+| M10 | Audio, clipboard, nested virtualization, 3D graphics | ⏳ In progress (10a, 10b done) |
 
 ## M0: scaffold ✅
 
@@ -235,8 +235,25 @@ Done in stages, like M9:
   stereo and mono, 44.1 and 48 kHz, and float takes their length (+0.1 to 0.3 s to start),
   and a 10-second clip suspended 3 seconds in finishes cleanly after resuming. Recording
   is covered by the unit tests only so far: on a real Mac it needs microphone permission.
-- 10b, clipboard: sharing through the SPICE agent protocol (`spice-vdagent` in the guest)
-  over a virtio-console port.
+- **10b, clipboard ✅**: `devices::virtio::console` is a virtio-console with the multiport
+  feature and one named port, set up over its control queues (device ready, port added,
+  port ready, named, host end open) and served by a `PortBackend`. `clipboard::Clipboard`
+  is that backend for `com.redhat.spice.0`, the port `spice-vdagent` uses (as Apple's
+  framework does): it plays the SPICE client's part of the agent protocol (chunks of
+  messages; capabilities, clipboard grab, request, data), sharing text on demand both
+  ways, with CRLF line ends converted for guests that ask. Text the guest copies is
+  fetched at once for `take_guest_text`; `set_host_text` offers the host's. The sound
+  card's worker thread became `virtio::QueueWorker`, which the console uses too (a
+  request on one queue is answered on another). `VmSpec::clipboard` adds the console; the
+  Ferro engine does when the VM's **Clipboard** setting is on, and keeps the clipboard in
+  step with the Mac's pasteboard by polling it four times a second (on the window's run
+  loop, or a thread of its own when headless; `FERRO_PASTEBOARD` names another pasteboard,
+  for tests). Suspend saves the agent's protocol state, so the clipboard works straight
+  after resuming.
+  Tested on the installed Alpine with Xvfb, `spice-vdagentd`, `spice-vdagent` and `xclip`:
+  the guest pastes what the Mac had at boot and what it copies later, the Mac gets what
+  the guest copies, and both still work after a suspend and resume in a new process.
+  Only text is shared so far, not images or files.
 - 10c, nested virtualization: EL2 for the guest on M3 and newer Macs with macOS 15. Needs
   such a Mac to test (the one M10 started on is an M2).
 - 10d, 3D graphics: virtio-gpu's Venus path to Metal.

@@ -3,13 +3,14 @@
 //! A virtio device talks to its driver through virtqueues in guest memory (`queue`). The
 //! transport (`mmio`) is the register block the driver uses to find the device, agree on
 //! features, set up the queues and say when it has queued work. The devices themselves
-//! (`block`, `fs`, `gpu`, `input`, `net`, `rng`, `sound`) only see queues of descriptor chains and their own config space.
+//! (`block`, `console`, `fs`, `gpu`, `input`, `net`, `rng`, `sound`) only see queues of descriptor chains and their own config space.
 //!
 //! Requests are handled synchronously, on the vCPU thread whose write to `QueueNotify`
 //! announced them. The exception is network frames for the guest, which arrive on the
 //! network backend's thread and are handled there (see `net`).
 
 pub mod block;
+pub mod console;
 pub mod fs;
 pub mod gpu;
 pub mod input;
@@ -34,6 +35,8 @@ pub mod device_type {
     pub const NET: u32 = 1;
     /// virtio-blk.
     pub const BLOCK: u32 = 2;
+    /// virtio-console.
+    pub const CONSOLE: u32 = 3;
     /// virtio-rng (entropy source).
     pub const RNG: u32 = 4;
     /// virtio-gpu.
@@ -191,6 +194,73 @@ impl DeviceWaker {
     /// Tell the device and its driver that its config changed.
     pub fn config_changed(&self) {
         self.run(Work::ConfigChanged);
+    }
+}
+
+/// A device's own thread for processing some of its queues outside the vCPU that touched
+/// it: when work arrives on a backend's thread that mustn't wait on the device (Core Audio's
+/// callbacks), or when handling one queue makes work for another (a request on a control
+/// queue whose reply goes on another queue). [`QueueWorker::poke`] only flags the work;
+/// the thread processes the queues through the device's [`DeviceWaker`].
+pub(crate) struct QueueWorker {
+    /// (work flagged, device gone).
+    state: Mutex<(bool, bool)>,
+    cv: std::sync::Condvar,
+    waker: DeviceWaker,
+    queues: Vec<u32>,
+}
+
+impl QueueWorker {
+    /// Start a thread called `name` that processes `queues` whenever poked. It stops on
+    /// [`QueueWorker::close`], which the device calls when it's dropped.
+    pub(crate) fn spawn(name: &str, queues: Vec<u32>) -> Result<Arc<QueueWorker>> {
+        let worker = Arc::new(QueueWorker {
+            state: Mutex::new((false, false)),
+            cv: std::sync::Condvar::new(),
+            waker: DeviceWaker::default(),
+            queues,
+        });
+        let w = worker.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || w.run())
+            .map_err(|source| crate::Error::Os { context: "starting a device's thread", source })?;
+        Ok(worker)
+    }
+
+    /// What to attach to the device's transport.
+    pub(crate) fn waker(&self) -> DeviceWaker {
+        self.waker.clone()
+    }
+
+    /// Have the thread process the queues soon. Never blocks on the device.
+    pub(crate) fn poke(&self) {
+        self.state.lock().expect("queue worker lock poisoned").0 = true;
+        self.cv.notify_one();
+    }
+
+    /// Stop the thread.
+    pub(crate) fn close(&self) {
+        self.state.lock().expect("queue worker lock poisoned").1 = true;
+        self.cv.notify_one();
+    }
+
+    fn run(&self) {
+        loop {
+            {
+                let mut s = self.state.lock().expect("queue worker lock poisoned");
+                while !s.0 && !s.1 {
+                    s = self.cv.wait(s).expect("queue worker lock poisoned");
+                }
+                if s.1 {
+                    return;
+                }
+                s.0 = false;
+            }
+            for &index in &self.queues {
+                self.waker.process_queue(index);
+            }
+        }
     }
 }
 

@@ -14,10 +14,10 @@
 //! There are no jacks or controls; the guest's mixer does volume.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 
 use super::queue::{Descriptor, DescriptorChain, Queue};
-use super::{DeviceWaker, VirtioDevice, device_type};
+use super::{DeviceWaker, QueueWorker, VirtioDevice, device_type};
 use crate::audio::{AudioBackend, Direction, HostStream, Notify, PcmParams, SampleFormat, SoundSpec};
 use crate::memory::GuestMemory;
 use crate::snapshot::{self, StateReader, StateWriter};
@@ -124,63 +124,20 @@ struct Transfer {
     restored: bool,
 }
 
-/// The device's worker thread, which processes the transfer queues when a host stream
-/// makes progress.
-struct Worker {
-    state: Mutex<(bool, bool)>, // (work flagged, device gone)
-    cv: Condvar,
-    waker: DeviceWaker,
-}
-
-impl Worker {
-    fn poke(&self) {
-        self.state.lock().expect("sound worker lock poisoned").0 = true;
-        self.cv.notify_one();
-    }
-
-    fn close(&self) {
-        self.state.lock().expect("sound worker lock poisoned").1 = true;
-        self.cv.notify_one();
-    }
-
-    fn run(&self) {
-        loop {
-            {
-                let mut s = self.state.lock().expect("sound worker lock poisoned");
-                while !s.0 && !s.1 {
-                    s = self.cv.wait(s).expect("sound worker lock poisoned");
-                }
-                if s.1 {
-                    return;
-                }
-                s.0 = false;
-            }
-            self.waker.process_queue(TX as u32);
-            self.waker.process_queue(RX as u32);
-        }
-    }
-}
-
 /// A virtio sound card.
 pub struct Sound {
     streams: Vec<Stream>,
     backend: Arc<dyn AudioBackend>,
     tx: VecDeque<Transfer>,
     rx: VecDeque<Transfer>,
-    worker: Arc<Worker>,
+    worker: Arc<QueueWorker>,
 }
 
 impl Sound {
     /// A card playing to (and, with `spec.input`, recording from) `spec.backend`. Its
     /// worker thread starts now and stops when the card is dropped.
     pub fn new(spec: &SoundSpec) -> Result<Sound> {
-        let worker =
-            Arc::new(Worker { state: Mutex::new((false, false)), cv: Condvar::new(), waker: DeviceWaker::default() });
-        let w = worker.clone();
-        std::thread::Builder::new()
-            .name("virtio-snd".into())
-            .spawn(move || w.run())
-            .map_err(|source| Error::Os { context: "starting the sound card's thread", source })?;
+        let worker = QueueWorker::spawn("virtio-snd", vec![TX as u32, RX as u32])?;
         let mut streams = vec![Stream::new(Direction::Output)];
         if spec.input {
             streams.push(Stream::new(Direction::Input));
@@ -190,7 +147,7 @@ impl Sound {
 
     /// What to attach to the card's transport, so host progress reaches the queues.
     pub fn waker(&self) -> DeviceWaker {
-        self.worker.waker.clone()
+        self.worker.waker()
     }
 
     fn notify(&self) -> Notify {

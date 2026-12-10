@@ -19,6 +19,9 @@ out under **Changed**.
   card that plays through the Mac's default output with Core Audio, and records from the
   microphone when **Microphone** is on. Playback keeps time with the Mac's audio clock and
   carries on where it was after a suspend.
+- **Clipboard sharing on the Ferro engine.** With **Clipboard** on, text copied on the Mac
+  can be pasted in a Linux guest running `spice-vdagent`, and the other way round, as on
+  the Apple engine.
 - **Suspend on the Ferro engine.** **Suspend** saves a running Ferro-engine VM to disk and
   starting it again resumes it, as on the other engines, so snapshots keep its session too.
   Its window has **Pause** and **Suspend to Disk** in the Machine menu.

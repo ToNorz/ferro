@@ -20,7 +20,7 @@ boots Linux.
 │  pl011 pl031 pl061       │  psci    CPU on/off, power         │
 │  virtio (mmio, blk, fs,  │  timer   virtual timer helpers     │
 │   gpu, input, net, rng,  │                                    │
-│   sound)                 │                                    │
+│   sound, console)        │                                    │
 │                          │  linux   Image loading             │
 │                          │  fdt     the device tree           │
 ├──────────────────────────┴────────────────────────────────────┤
@@ -30,6 +30,7 @@ boots Linux.
 ├───────────────────────────────────────────────────────────────┤
 │ net/         network backends: libslirp user-mode NAT         │
 │ audio/       audio backends: Core Audio                       │
+│ clipboard.rs the SPICE agent protocol, for clipboard sharing  │
 │ display.rs   the guest's screen and input, for the host window│
 │ fs/          shared folders: FUSE server for virtio-fs        │
 │ memory.rs    guest RAM          layout.rs   the memory map    │
@@ -74,9 +75,14 @@ main thread ─── Vm::run ─┬─ vCPU 0 thread: create vCPU, boot, run lo
                          ├─ vCPU 1 thread: create vCPU, wait for PSCI CPU_ON, run loop
                          ├─ …
                          ├─ (with a network) net-slirp thread: poll loop over libslirp
-                         └─ (with sound) virtio-snd thread: returns played and recorded
-                            transfers when Core Audio's queue threads say so
+                         ├─ (with sound) virtio-snd thread: returns played and recorded
+                         │  transfers when Core Audio's queue threads say so
+                         └─ (with a clipboard) virtio-console thread: delivers control
+                            replies and the agent's messages to the guest
 ```
+
+Device threads like the last two are `virtio::QueueWorker`s: poking one only flags work,
+and the thread processes the device's queues through its `DeviceWaker`.
 
 - Hypervisor.framework requires a vCPU to be created, run and destroyed on the same
   thread, so each vCPU owns a thread for its whole life. The `Vcpu` trait objects are
@@ -146,7 +152,8 @@ kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a G
   `ChainWriter` read and write across a chain's buffers as if they were one.
 - `mmio.rs`: the transport registers, feature negotiation and the interrupt status
   register.
-- `block.rs`, `fs.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`, `sound.rs`: the devices. A device implements `VirtioDevice`: its type,
+- `block.rs`, `console.rs`, `fs.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`, `sound.rs`:
+  the devices. A device implements `VirtioDevice`: its type,
   features, queue sizes, config space and what to do when a queue is notified.
 
 Requests are processed synchronously on the vCPU thread that notified the queue. The
@@ -201,6 +208,26 @@ waits out the callbacks) can't deadlock with it.
 enqueued as the guest sends them and come back once played; recording buffers are
 re-enqueued as they fill, their bytes kept (up to twice the guest's buffer) until the guest
 takes them. Audio queues convert the guest's format and rate to the device's.
+
+## Clipboard
+
+`devices/virtio/console.rs` is a virtio-console with one named port. With the multiport
+feature, the driver and device set the port up over a pair of control queues (the driver
+says it's ready, the device adds port 0, the driver says the port is ready, the device
+sends its name and says the host end is connected), and the driver reports when a program
+in the guest opens or closes it (`/dev/virtio-ports/<name>` in Linux). Bytes flow on the
+port's own two queues, to and from a `PortBackend`. Control replies, and bytes the backend
+has for the guest, go out from the console's worker thread, since a queue's handler can
+only return buffers on its own queue.
+
+`clipboard.rs` is the backend for `com.redhat.spice.0`, where `spice-vdagentd` talks the
+SPICE agent protocol: chunks (port, size, at most 2048 bytes) carrying messages (type and
+size). The VMM is the SPICE client: when the guest's agent announces its capabilities it
+answers with its own (clipboard by demand), and then each side grabs the clipboard when it
+copies and asks the other for the data when it pastes. The VMM asks for the guest's text
+as soon as it grabs, so the host's side only polls `take_guest_text`; `set_host_text`
+grabs for the host and answers the guest's requests. The Ferro engine polls the Mac's
+pasteboard change count to call these, skipping the change it made itself.
 
 ## Shared folders
 

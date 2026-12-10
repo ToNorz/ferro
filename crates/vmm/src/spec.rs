@@ -2,8 +2,10 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::audio::SoundSpec;
+use crate::clipboard::Clipboard;
 use crate::display::Screen;
 use crate::fs::{FsSpec, MAX_TAG_LEN};
 use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
@@ -48,6 +50,9 @@ pub struct VmSpec {
     pub usb_storage: Vec<PathBuf>,
     /// The guest's sound card (virtio-snd), if it has one.
     pub sound: Option<SoundSpec>,
+    /// A clipboard shared with the guest's SPICE agent (`spice-vdagent`), over a
+    /// virtio-console port.
+    pub clipboard: Option<Arc<Clipboard>>,
 }
 
 /// A disk backed by a raw image file.
@@ -147,6 +152,7 @@ impl VmSpec {
             + self.filesystems.len()
             + self.display.as_ref().map_or(0, |_| if self.usb_input { 1 } else { 3 })
             + self.sound.is_some() as usize
+            + self.clipboard.is_some() as usize
     }
 
     /// Check the spec against the hypervisor's limits before building anything.
@@ -212,6 +218,7 @@ pub(crate) mod tests {
             usb_input: false,
             usb_storage: Vec::new(),
             sound: None,
+            clipboard: None,
         }
     }
 

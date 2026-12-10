@@ -42,6 +42,9 @@ to the guest with a device tree.
 - Sound: a virtio sound card playing through, and recording from, the Mac's default audio
   devices with Core Audio.
 
+- Clipboard sharing with the guest's SPICE agent (`spice-vdagent`), over a virtio-console
+  port, through `clipboard::Clipboard`.
+
 Not yet: Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
 
@@ -69,6 +72,7 @@ let spec = VmSpec {
     usb_input: false,
     usb_storage: Vec::new(),
     sound: None,
+    clipboard: None,
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -125,9 +129,10 @@ src/
     xhci.rs             XHCI USB host controller
     usb.rs              USB devices: HID keyboard and tablet
     usb_storage.rs      USB DVD drive (bulk-only mass storage, SCSI)
-    virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy, sound
+    virtio/             virtio over MMIO: split virtqueues, block, console, filesystem, GPU, input, network, entropy, sound
   net/                network backends: user-mode NAT through libslirp
   audio/              audio backends: Core Audio
+  clipboard.rs        clipboard sharing: the SPICE agent protocol
   display.rs          the guest's screen and input events, for the host's window
   fs/                 shared folders: the FUSE protocol, the server, macOS to Linux translation
 examples/
