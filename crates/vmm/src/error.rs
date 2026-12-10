@@ -66,6 +66,10 @@ pub enum Error {
     #[error("networking: {0}")]
     Network(String),
 
+    /// The audio backend couldn't open or run a stream.
+    #[error("audio: {0}")]
+    Audio(String),
+
     /// An operating system call failed.
     #[error("{context}: {source}")]
     Os {

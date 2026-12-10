@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
+use ferro_vmm::audio::{CoreAudio, SoundSpec};
 use ferro_vmm::display::Screen;
 use ferro_vmm::fs::{FsSpec, SharedDir};
 use ferro_vmm::net::{NetSpec, Slirp};
@@ -301,6 +302,8 @@ impl Boot {
             // USB input: the boot menus take keys, and Linux and Windows drive it too.
             usb_input: matches!(self.media, Media::Firmware { .. }),
             usb_storage,
+            // Sound through the Mac's default devices; the microphone only if allowed.
+            sound: cfg.audio.then(|| SoundSpec { backend: Arc::new(CoreAudio), input: cfg.microphone }),
         }
     }
 }

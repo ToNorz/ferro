@@ -15,7 +15,8 @@ libkrun, OpenVMM or crosvm code). Its only dependencies are `libc`, `log`, `this
 `vm-fdt`, a small library that writes device tree blobs. For networking it loads libslirp
 (the user-mode TCP/IP stack QEMU uses) at run time, if the caller asks for it. To boot
 installer ISOs it runs UEFI firmware the caller supplies (EDK2, which Ferro ships with its
-QEMU) inside the guest, as a PC runs its BIOS. The design is the usual one for lightweight
+QEMU) inside the guest, as a PC runs its BIOS. Sound goes through Core Audio's
+audio queues (AudioToolbox, part of macOS). The design is the usual one for lightweight
 VMMs: a small machine model of virtio devices and a few simple ARM peripherals, described
 to the guest with a device tree.
 
@@ -37,6 +38,9 @@ to the guest with a device tree.
 
 - Suspend to disk: pause a running VM, save it to a file, and build it again from there,
   even in another process.
+
+- Sound: a virtio sound card playing through, and recording from, the Mac's default audio
+  devices with Core Audio.
 
 Not yet: Windows. See the
 [milestones](docs/MILESTONES.md) for the order these come in.
@@ -64,6 +68,7 @@ let spec = VmSpec {
     filesystems: Vec::new(),
     usb_input: false,
     usb_storage: Vec::new(),
+    sound: None,
 };
 # #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 let exit = ferro_vmm::run(spec)?;
@@ -120,8 +125,9 @@ src/
     xhci.rs             XHCI USB host controller
     usb.rs              USB devices: HID keyboard and tablet
     usb_storage.rs      USB DVD drive (bulk-only mass storage, SCSI)
-    virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy
+    virtio/             virtio over MMIO: split virtqueues, block, filesystem, GPU, input, network, entropy, sound
   net/                network backends: user-mode NAT through libslirp
+  audio/              audio backends: Core Audio
   display.rs          the guest's screen and input events, for the host's window
   fs/                 shared folders: the FUSE protocol, the server, macOS to Linux translation
 examples/

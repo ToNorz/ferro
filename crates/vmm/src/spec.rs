@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::audio::SoundSpec;
 use crate::display::Screen;
 use crate::fs::{FsSpec, MAX_TAG_LEN};
 use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
@@ -45,6 +46,8 @@ pub struct VmSpec {
     /// ISO images, each a read-only USB DVD drive on the XHCI controller (what Windows
     /// installs from, having no virtio drivers).
     pub usb_storage: Vec<PathBuf>,
+    /// The guest's sound card (virtio-snd), if it has one.
+    pub sound: Option<SoundSpec>,
 }
 
 /// A disk backed by a raw image file.
@@ -143,6 +146,7 @@ impl VmSpec {
             + self.net.is_some() as usize
             + self.filesystems.len()
             + self.display.as_ref().map_or(0, |_| if self.usb_input { 1 } else { 3 })
+            + self.sound.is_some() as usize
     }
 
     /// Check the spec against the hypervisor's limits before building anything.
@@ -207,6 +211,7 @@ pub(crate) mod tests {
             filesystems: Vec::new(),
             usb_input: false,
             usb_storage: Vec::new(),
+            sound: None,
         }
     }
 

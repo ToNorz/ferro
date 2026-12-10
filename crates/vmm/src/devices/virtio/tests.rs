@@ -18,6 +18,8 @@ const QUEUE_SIZE: u16 = 16;
 pub(crate) struct Driver {
     pub(crate) mem: Arc<GuestMemory>,
     pub(crate) queue: Queue,
+    /// Where its descriptor table is; the avail and used rings follow it.
+    base: u64,
     next_desc: u16,
     avail_idx: u16,
     used_seen: u16,
@@ -27,14 +29,24 @@ impl Driver {
     /// A driver for `device`'s first queue, set up and ready.
     pub(crate) fn new(device: &dyn VirtioDevice) -> Driver {
         let mem = Arc::new(GuestMemory::new(RAM_BASE, 16 << 20).unwrap());
-        let mut queue = Queue::new(device.queue_max_sizes()[0]);
+        Driver::at(mem, device.queue_max_sizes()[0], QUEUE)
+    }
+
+    /// A driver for another queue of the same device, in the same memory, with its
+    /// descriptor table at `base` (keep 0x3000 bytes free there).
+    pub(crate) fn sharing(&self, max_size: u16, base: u64) -> Driver {
+        Driver::at(self.mem.clone(), max_size, base)
+    }
+
+    fn at(mem: Arc<GuestMemory>, max_size: u16, base: u64) -> Driver {
+        let mut queue = Queue::new(max_size);
         queue.size = QUEUE_SIZE;
-        queue.desc_table = QUEUE;
-        queue.avail_ring = AVAIL;
-        queue.used_ring = USED;
+        queue.desc_table = base;
+        queue.avail_ring = base + (AVAIL - QUEUE);
+        queue.used_ring = base + (USED - QUEUE);
         queue.ready = true;
         assert!(queue.is_valid(&mem));
-        Driver { mem, queue, next_desc: 0, avail_idx: 0, used_seen: 0 }
+        Driver { mem, queue, base, next_desc: 0, avail_idx: 0, used_seen: 0 }
     }
 
     /// Write a descriptor.
@@ -49,9 +61,9 @@ impl Driver {
     /// Make the head descriptor `head` available.
     pub(crate) fn publish(&mut self, head: u16) {
         let slot = (self.avail_idx % QUEUE_SIZE) as u64;
-        self.mem.write_u16(AVAIL + 4 + 2 * slot, head).unwrap();
+        self.mem.write_u16(self.queue.avail_ring + 4 + 2 * slot, head).unwrap();
         self.avail_idx = self.avail_idx.wrapping_add(1);
-        self.mem.write_u16(AVAIL + 2, self.avail_idx).unwrap();
+        self.mem.write_u16(self.queue.avail_ring + 2, self.avail_idx).unwrap();
     }
 
     /// Queue a chain of `(address, length, device-writable)` buffers. Returns its head.
@@ -62,7 +74,7 @@ impl Driver {
             self.next_desc = (self.next_desc + 1) % QUEUE_SIZE;
             let last = i == buffers.len() - 1;
             let desc_flags = if writable { flags::WRITE } else { 0 } | if last { 0 } else { flags::NEXT };
-            self.write_desc(QUEUE, index, addr, len, desc_flags, self.next_desc);
+            self.write_desc(self.base, index, addr, len, desc_flags, self.next_desc);
         }
         self.publish(head);
         head
@@ -77,17 +89,17 @@ impl Driver {
         }
         let head = self.next_desc;
         self.next_desc = (self.next_desc + 1) % QUEUE_SIZE;
-        self.write_desc(QUEUE, head, table, 16 * buffers.len() as u32, flags::INDIRECT, 0);
+        self.write_desc(self.base, head, table, 16 * buffers.len() as u32, flags::INDIRECT, 0);
         self.publish(head);
         head
     }
 
     /// Used ring entries returned since the last call: `(head, length)`.
     pub(crate) fn used(&mut self) -> Vec<(u16, u32)> {
-        let idx = self.mem.read_u16(USED + 2).unwrap();
+        let idx = self.mem.read_u16(self.queue.used_ring + 2).unwrap();
         let mut entries = Vec::new();
         while self.used_seen != idx {
-            let entry = USED + 4 + 8 * (self.used_seen % QUEUE_SIZE) as u64;
+            let entry = self.queue.used_ring + 4 + 8 * (self.used_seen % QUEUE_SIZE) as u64;
             entries.push((self.mem.read_u32(entry).unwrap() as u16, self.mem.read_u32(entry + 4).unwrap()));
             self.used_seen = self.used_seen.wrapping_add(1);
         }
@@ -342,4 +354,33 @@ fn ignores_notifies_before_driver_ok() {
     w32(&mut t, 0x50, 0);
     assert!(!sink.level(48));
     assert!(d.used().is_empty());
+}
+
+#[test]
+fn wakers_wait_for_the_gate() {
+    let mut d = Driver::new(&Echo);
+    let (irq, sink) = line(48);
+    let t = Arc::new(Mutex::new(MmioTransport::new(Box::new(Echo), d.mem.clone(), irq)));
+    bring_up(&mut t.lock().unwrap());
+    let gate = Arc::new(WorkGate::default());
+    let waker = DeviceWaker::default();
+    waker.attach(&t, gate.clone());
+
+    let buf = QUEUE + 0x10000;
+    d.push(&[(buf, 4, false), (buf + 0x100, 4, true)]);
+    waker.process_queue(0);
+    waker.process_queue(0);
+    assert!(d.used().is_empty() && !sink.level(48), "held back until the VM runs");
+    gate.open();
+    assert_eq!(d.used(), vec![(0, 4)], "done once the gate opens");
+    assert!(sink.level(48));
+
+    gate.close();
+    d.push(&[(buf, 4, false), (buf + 0x100, 4, true)]);
+    waker.process_queue(0);
+    assert!(d.used().is_empty(), "held back while paused");
+    gate.open();
+    assert_eq!(d.used().len(), 1);
+    waker.process_queue(0);
+    assert!(d.used().is_empty(), "nothing new, and an open gate runs work straight away");
 }

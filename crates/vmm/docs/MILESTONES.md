@@ -14,8 +14,8 @@ its own commit.
 | M6 | Shared folders (virtio-fs) | ✅ Done |
 | M7 | Firmware boot: UEFI, so installer ISOs boot | ✅ Done |
 | M8 | Suspend to disk and snapshots | ✅ Done |
-| M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | ⏳ Next |
-| M10 | Audio, clipboard, nested virtualization, 3D graphics | Planned |
+| M9 | Windows on ARM: ACPI, NVMe, TPM 2.0, Secure Boot | ⏳ 9a–9c done, 9d to do |
+| M10 | Audio, clipboard, nested virtualization, 3D graphics | ⏳ In progress (10a done) |
 
 ## M0: scaffold ✅
 
@@ -211,6 +211,32 @@ Originally planned:
 
 ## M10: the rest
 
-- virtio-snd through Core Audio, clipboard sharing through the SPICE agent protocol,
-  nested virtualization on M3 and newer Macs (macOS 15), and 3D graphics through
-  virtio-gpu's Venus path to Metal.
+Done in stages, like M9:
+
+- **10a, audio ✅**: `devices::virtio::sound` is a virtio-snd card: a playback stream and,
+  with `SoundSpec::input`, a recording stream (mono or stereo; S16, S32 or float; 8 to
+  96 kHz), set up over the control queue as the spec's state machine has it (set
+  parameters, prepare, start, stop, release). Playback transfers are handed to the host at
+  once but returned to the guest only once played, and recording transfers once filled,
+  so the guest's position in a stream follows the host's audio clock. `audio` has the
+  backend interface (`AudioBackend`, `HostStream`) and `audio::CoreAudio`, which plays and
+  records through AudioToolbox audio queues on the Mac's default devices. Host progress
+  reaches the queues through the card's worker thread and its `DeviceWaker`. `VmSpec::sound`
+  adds the card; the Ferro engine does when the VM's **Sound** setting is on, with the
+  microphone when **Microphone** is (the app gains the audio-input entitlement for that).
+  Suspend saves each stream's state and the transfers in flight; on resume the streams
+  are reopened and the saved playback is played again from the guest's buffers, at the
+  stream's pace (returning a whole buffer at once looks to ALSA like no progress, and it
+  gives up after about a buffer's time).
+  Also: `DeviceWaker` work from other threads now waits for the VM to run (a machine-wide
+  `WorkGate`, closed until `Vm::run` and while paused), so nothing touches a queue before a
+  restored VM's RAM is back, or while a paused VM is being saved.
+  Tested on the installed Alpine (`virtio_snd`): `aplay` of 2 to 6 second clips in S16
+  stereo and mono, 44.1 and 48 kHz, and float takes their length (+0.1 to 0.3 s to start),
+  and a 10-second clip suspended 3 seconds in finishes cleanly after resuming. Recording
+  is covered by the unit tests only so far: on a real Mac it needs microphone permission.
+- 10b, clipboard: sharing through the SPICE agent protocol (`spice-vdagent` in the guest)
+  over a virtio-console port.
+- 10c, nested virtualization: EL2 for the guest on M3 and newer Macs with macOS 15. Needs
+  such a Mac to test (the one M10 started on is an M2).
+- 10d, 3D graphics: virtio-gpu's Venus path to Metal.

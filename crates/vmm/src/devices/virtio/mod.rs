@@ -3,7 +3,7 @@
 //! A virtio device talks to its driver through virtqueues in guest memory (`queue`). The
 //! transport (`mmio`) is the register block the driver uses to find the device, agree on
 //! features, set up the queues and say when it has queued work. The devices themselves
-//! (`block`, `fs`, `gpu`, `input`, `net`, `rng`) only see queues of descriptor chains and their own config space.
+//! (`block`, `fs`, `gpu`, `input`, `net`, `rng`, `sound`) only see queues of descriptor chains and their own config space.
 //!
 //! Requests are handled synchronously, on the vCPU thread whose write to `QueueNotify`
 //! announced them. The exception is network frames for the guest, which arrive on the
@@ -17,6 +17,7 @@ pub mod mmio;
 pub mod net;
 pub mod queue;
 pub mod rng;
+pub mod sound;
 
 pub use mmio::MmioTransport;
 pub use queue::{ChainReader, ChainWriter, DescriptorChain, Queue};
@@ -39,6 +40,8 @@ pub mod device_type {
     pub const GPU: u32 = 16;
     /// virtio-input.
     pub const INPUT: u32 = 18;
+    /// virtio-snd.
+    pub const SOUND: u32 = 25;
     /// virtio-fs.
     pub const FS: u32 = 26;
 }
@@ -90,36 +93,104 @@ pub trait VirtioDevice: Send {
     }
 }
 
+/// Work a [`DeviceWaker`] asks of a transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    Queue(u32),
+    ConfigChanged,
+}
+
+impl Work {
+    fn run(self, transport: &Mutex<MmioTransport>) {
+        let mut t = transport.lock().expect("virtio transport lock poisoned");
+        match self {
+            Work::Queue(index) => t.process_queue(index),
+            Work::ConfigChanged => t.config_changed(),
+        }
+    }
+}
+
+/// Holds back the work threads outside the vCPUs ask of devices (through
+/// [`DeviceWaker`]s) while the VM isn't running: before it starts, which after a restore is
+/// before its RAM is back, and while it's paused, so a save sees devices and RAM hold
+/// still. The work is done when the gate opens. One per machine; it starts closed.
+#[derive(Default)]
+pub(crate) struct WorkGate {
+    state: Mutex<GateState>,
+}
+
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    deferred: Vec<(Weak<Mutex<MmioTransport>>, Work)>,
+}
+
+impl WorkGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().expect("work gate lock poisoned")
+    }
+
+    /// Let work through, starting with what was held back.
+    pub(crate) fn open(&self) {
+        let mut s = self.lock();
+        s.open = true;
+        for (transport, work) in std::mem::take(&mut s.deferred) {
+            if let Some(t) = transport.upgrade() {
+                work.run(&t);
+            }
+        }
+    }
+
+    /// Hold work back. Returns once any work in progress is done.
+    pub(crate) fn close(&self) {
+        self.lock().open = false;
+    }
+
+    /// Do `work` on `transport` now, or when the gate opens. The gate's lock is held
+    /// throughout, so closing it waits for work in progress.
+    fn run(&self, transport: &Arc<Mutex<MmioTransport>>, work: Work) {
+        let mut s = self.lock();
+        if s.open {
+            work.run(transport);
+        } else if !s.deferred.iter().any(|(t, w)| *w == work && t.ptr_eq(&Arc::downgrade(transport))) {
+            s.deferred.push((Arc::downgrade(transport), work));
+        }
+    }
+}
+
 /// Lets something outside a device, on another thread, make its transport act: process a
 /// queue (such as received frames or input events that are waiting) or report a config
 /// change. Attached to the transport when the VM is built; does nothing before that or
-/// after the VM is gone, and can be attached again to the next VM's transport.
+/// after the VM is gone, and can be attached again to the next VM's transport. While the VM
+/// isn't running, the work waits (see [`WorkGate`]).
 #[derive(Clone, Default)]
 pub struct DeviceWaker {
-    transport: Arc<Mutex<Option<Weak<Mutex<MmioTransport>>>>>,
+    #[allow(clippy::type_complexity)]
+    target: Arc<Mutex<Option<(Weak<Mutex<MmioTransport>>, Arc<WorkGate>)>>>,
 }
 
 impl DeviceWaker {
-    pub(crate) fn attach(&self, transport: &Arc<Mutex<MmioTransport>>) {
-        *self.transport.lock().expect("device waker lock poisoned") = Some(Arc::downgrade(transport));
+    pub(crate) fn attach(&self, transport: &Arc<Mutex<MmioTransport>>, gate: Arc<WorkGate>) {
+        *self.target.lock().expect("device waker lock poisoned") = Some((Arc::downgrade(transport), gate));
     }
 
-    fn transport(&self) -> Option<Arc<Mutex<MmioTransport>>> {
-        self.transport.lock().expect("device waker lock poisoned").as_ref().and_then(Weak::upgrade)
+    fn run(&self, work: Work) {
+        let target = self.target.lock().expect("device waker lock poisoned").clone();
+        if let Some((transport, gate)) = target
+            && let Some(t) = transport.upgrade()
+        {
+            gate.run(&t, work);
+        }
     }
 
     /// Process queue `index` now.
     pub fn process_queue(&self, index: u32) {
-        if let Some(t) = self.transport() {
-            t.lock().expect("virtio transport lock poisoned").process_queue(index);
-        }
+        self.run(Work::Queue(index));
     }
 
     /// Tell the device and its driver that its config changed.
     pub fn config_changed(&self) {
-        if let Some(t) = self.transport() {
-            t.lock().expect("virtio transport lock poisoned").config_changed();
-        }
+        self.run(Work::ConfigChanged);
     }
 }
 

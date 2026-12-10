@@ -190,6 +190,7 @@ impl Machine {
 
     /// Stop every vCPU and wait until they all have.
     pub(crate) fn pause_all(&self) -> Result<()> {
+        self.gate.close();
         self.pausing.store(true, std::sync::atomic::Ordering::SeqCst);
         self.pause_state().requested = true;
         for slot in &self.cpus {
@@ -215,6 +216,7 @@ impl Machine {
             drop(slot.power());
             slot.power_changed.notify_all();
         }
+        self.gate.open();
     }
 
     /// Wake threads parked or waiting to pause, because the VM is stopping.

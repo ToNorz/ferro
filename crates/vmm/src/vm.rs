@@ -30,7 +30,8 @@ use crate::devices::virtio::gpu::Gpu;
 use crate::devices::virtio::input::{self, Input, InputEvent, InputEvents, Kind as InputKind};
 use crate::devices::virtio::net::{Net, NetRx};
 use crate::devices::virtio::rng::Rng;
-use crate::devices::virtio::{DeviceWaker, MmioTransport, VirtioDevice};
+use crate::devices::virtio::sound::Sound;
+use crate::devices::virtio::{DeviceWaker, MmioTransport, VirtioDevice, WorkGate};
 use crate::devices::xhci::{SharedXhci, Xhci};
 use crate::display::MouseButton;
 use crate::hypervisor::{Hypervisor, Kick};
@@ -168,6 +169,8 @@ pub(crate) struct Machine {
     outcome: Mutex<Option<Outcome>>,
     /// Pausing (see `state`): the flag vCPUs check, who's parked, and what they recorded.
     pausing: AtomicBool,
+    /// Holds back device work from other threads while the VM isn't running.
+    gate: Arc<WorkGate>,
     pause: Mutex<state::PauseState>,
     pause_changed: Condvar,
     parked: Vec<Mutex<Option<state::CpuState>>>,
@@ -485,8 +488,8 @@ impl<H: Hypervisor> Vm<H> {
         bus.insert(layout::GPIO_BASE, layout::PRIMECELL_SIZE, gpio.clone())?;
 
         // virtio devices take slots from 0 up: disks in order, then the entropy source, the
-        // network card, shared folders, and the display's GPU, keyboard and tablet. Devices with work that
-        // arrives from another thread get a waker attached to their transport.
+        // network card, shared folders, the display's GPU, keyboard and tablet, and the sound card.
+        // Devices with work that arrives from another thread get a waker attached to their transport.
         let mut virtio: Vec<(Box<dyn VirtioDevice>, Option<DeviceWaker>)> = Vec::new();
         for (i, disk) in spec.disks.iter().enumerate() {
             virtio.push((Box::new(Block::open(&disk.path, disk.read_only, &format!("ferro-disk{i}"))?), None));
@@ -515,12 +518,18 @@ impl<H: Hypervisor> Vm<H> {
                 *slot = Some(events);
             }
         }
+        if let Some(sound) = &spec.sound {
+            let card = Sound::new(sound)?;
+            let waker = card.waker();
+            virtio.push((Box::new(card), Some(waker)));
+        }
         let virtio_slots = virtio.len();
+        let gate = Arc::new(WorkGate::default());
         for (slot, (device, waker)) in virtio.into_iter().enumerate() {
             let irq = irq(spi::VIRTIO_MMIO_BASE + slot as u32);
             let transport = Arc::new(Mutex::new(MmioTransport::new(device, memory.clone(), irq)));
             if let Some(waker) = waker {
-                waker.attach(&transport);
+                waker.attach(&transport, gate.clone());
             }
             bus.insert(layout::virtio_mmio_base(slot), layout::VIRTIO_MMIO_SIZE, transport)?;
         }
@@ -559,6 +568,7 @@ impl<H: Hypervisor> Vm<H> {
             stopping: AtomicBool::new(false),
             outcome: Mutex::new(None),
             pausing: AtomicBool::new(false),
+            gate,
             pause: Mutex::new(state::PauseState::default()),
             pause_changed: Condvar::new(),
             parked: (0..spec.cpus).map(|_| Mutex::new(None)).collect(),
@@ -583,6 +593,9 @@ impl<H: Hypervisor> Vm<H> {
             boot.entry,
             boot.dtb
         );
+        // From here on, devices may take work from other threads too (after a restore, RAM
+        // is back by now).
+        machine.gate.open();
         std::thread::scope(|scope| {
             if let Some((fb, screen)) = &machine.ramfb {
                 let spawned = std::thread::Builder::new().name("ramfb".into()).spawn_scoped(scope, move || {

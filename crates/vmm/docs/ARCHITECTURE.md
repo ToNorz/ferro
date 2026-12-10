@@ -19,7 +19,8 @@ boots Linux.
 │  gic   (GICv3)           │  sysreg  system register IDs       │
 │  pl011 pl031 pl061       │  psci    CPU on/off, power         │
 │  virtio (mmio, blk, fs,  │  timer   virtual timer helpers     │
-│   gpu, input, net, rng)  │                                    │
+│   gpu, input, net, rng,  │                                    │
+│   sound)                 │                                    │
 │                          │  linux   Image loading             │
 │                          │  fdt     the device tree           │
 ├──────────────────────────┴────────────────────────────────────┤
@@ -28,6 +29,7 @@ boots Linux.
 │   mock.rs    scripted vCPUs (tests)                           │
 ├───────────────────────────────────────────────────────────────┤
 │ net/         network backends: libslirp user-mode NAT         │
+│ audio/       audio backends: Core Audio                       │
 │ display.rs   the guest's screen and input, for the host window│
 │ fs/          shared folders: FUSE server for virtio-fs        │
 │ memory.rs    guest RAM          layout.rs   the memory map    │
@@ -71,7 +73,9 @@ below the device tree.
 main thread ─── Vm::run ─┬─ vCPU 0 thread: create vCPU, boot, run loop
                          ├─ vCPU 1 thread: create vCPU, wait for PSCI CPU_ON, run loop
                          ├─ …
-                         └─ (with a network) net-slirp thread: poll loop over libslirp
+                         ├─ (with a network) net-slirp thread: poll loop over libslirp
+                         └─ (with sound) virtio-snd thread: returns played and recorded
+                            transfers when Core Audio's queue threads say so
 ```
 
 - Hypervisor.framework requires a vCPU to be created, run and destroyed on the same
@@ -142,7 +146,7 @@ kernel from macOS 15, but Ferro supports macOS 14, so `devices/gic` emulates a G
   `ChainWriter` read and write across a chain's buffers as if they were one.
 - `mmio.rs`: the transport registers, feature negotiation and the interrupt status
   register.
-- `block.rs`, `fs.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`: the devices. A device implements `VirtioDevice`: its type,
+- `block.rs`, `fs.rs`, `gpu.rs`, `input.rs`, `net.rs`, `rng.rs`, `sound.rs`: the devices. A device implements `VirtioDevice`: its type,
   features, queue sizes, config space and what to do when a queue is notified.
 
 Requests are processed synchronously on the vCPU thread that notified the queue. The
@@ -151,10 +155,13 @@ exception is frames for the guest's network card: the backend's thread queues th
 interrupts the guest. Frames that arrive while the guest has no free receive buffers wait
 (up to 1024) until its next notify.
 
-Work that starts outside the guest (received frames, key presses, a new resolution)
-reaches a device through a `DeviceWaker`, attached to its transport when the VM is built:
-it locks the transport and processes the queue, or reports a config change, from the
-calling thread.
+Work that starts outside the guest (received frames, key presses, a new resolution, audio
+played or recorded) reaches a device through a `DeviceWaker`, attached to its transport
+when the VM is built: it locks the transport and processes the queue, or reports a config
+change, from the calling thread. It goes through the machine's `WorkGate` first, which
+holds such work back until `Vm::run` starts the vCPUs (after a restore, that's once RAM is
+back) and while the VM is paused (so a save sees devices and RAM hold still), and does it
+when the gate opens. The gate's lock is taken before the transport's.
 
 ## Display and input
 
@@ -173,6 +180,27 @@ virtio-input as a keyboard and as a tablet.
   space. `VmHandle::key` and friends queue events, each group ending in `SYN_REPORT`, and
   wake the event queue; events wait while the guest has no buffers posted. The tablet
   reports absolute positions from 0 to `POINTER_MAX`.
+
+## Sound
+
+`devices/virtio/sound.rs` is a virtio-snd card with a playback stream and, optionally, a
+recording stream; `audio/` has the backends. The driver sets a stream's format, prepares
+it (the card opens a `HostStream` on the backend), starts and stops it, and releases it
+(the host stream is closed and its transfers returned) over the control queue.
+
+Playback transfers on the TX queue are written to the host stream straight away but held
+until the host has played up to their end, then returned with their status; the guest
+counts a period as played when its transfer comes back, so its position follows the
+host's audio clock. Recording transfers on the RX queue are held until the host has
+captured enough to fill them. Host progress happens on Core Audio's threads, which only
+flag the card's worker thread; it processes the TX and RX queues through the card's
+`DeviceWaker`, never from inside a Core Audio callback, so a vCPU stopping a stream (which
+waits out the callbacks) can't deadlock with it.
+
+`audio::CoreAudio` uses an AudioToolbox audio queue per stream: playback buffers are
+enqueued as the guest sends them and come back once played; recording buffers are
+re-enqueued as they fill, their bytes kept (up to twice the guest's buffer) until the guest
+takes them. Audio queues convert the guest's format and rate to the device's.
 
 ## Shared folders
 

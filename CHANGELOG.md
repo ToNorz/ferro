@@ -15,6 +15,10 @@ out under **Changed**.
   the virtual timer, PSCI, a PL011 serial console, a PL031 clock, virtio block and entropy
   devices and a power button, described to the guest with a device tree. Pick **Ferro**
   under *Boot ▸ Engine* for an ARM64 Linux VM.
+- **Sound on the Ferro engine.** With **Sound** on, Ferro-engine VMs get a virtio sound
+  card that plays through the Mac's default output with Core Audio, and records from the
+  microphone when **Microphone** is on. Playback keeps time with the Mac's audio clock and
+  carries on where it was after a suspend.
 - **Suspend on the Ferro engine.** **Suspend** saves a running Ferro-engine VM to disk and
   starting it again resumes it, as on the other engines, so snapshots keep its session too.
   Its window has **Pause** and **Suspend to Disk** in the Machine menu.
