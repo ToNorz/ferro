@@ -371,6 +371,7 @@ impl VmHandle {
     /// Press (`pressed`) or release a key on the guest's keyboard. `code` is a Linux key
     /// code (`KEY_*` in `linux/input-event-codes.h`). Does nothing without a display.
     pub fn key(&self, code: u16, pressed: bool) {
+        log::trace!("key {code} {}", if pressed { "down" } else { "up" });
         if let Some((kbd, _)) = &self.machine.usb_hid
             && let Some(usage) = crate::devices::usb::hid_usage(code)
         {
@@ -384,6 +385,7 @@ impl VmHandle {
     /// Move the guest's pointer to (`x`, `y`), each from 0 to [`crate::display::POINTER_MAX`]
     /// across the screen.
     pub fn mouse_move(&self, x: u32, y: u32) {
+        log::trace!("pointer at ({x}, {y})");
         if let Some((_, tablet)) = &self.machine.usb_hid {
             tablet.move_to(x.min(0x7fff) as u16, y.min(0x7fff) as u16);
         }

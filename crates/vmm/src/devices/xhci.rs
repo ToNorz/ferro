@@ -422,18 +422,25 @@ impl Xhci {
                     let stop = t.kind() == trb::STOP_ENDPOINT;
                     // Stopped (3), whether it was halted or running.
                     self.set_ep_state(id, dci, 3);
+                    let mut dequeue = None;
                     if let Some(slot) = &mut self.slots[id as usize - 1]
                         && dci < 32
                     {
                         let ep = &mut slot.endpoints[dci];
                         if stop {
-                            ep.stopped = true
+                            ep.stopped = true;
+                            // Stopped where the next TRB to run is, which drivers read back
+                            // to cancel transfers.
+                            dequeue = Some(ep.ring.dequeue | ep.ring.cycle as u64);
                         } else {
                             ep.halted = false
                         }
                         if dci == 1 {
                             slot.setup = None;
                         }
+                    }
+                    if let Some(dequeue) = dequeue {
+                        self.write_ep_dequeue(id, dci, dequeue);
                     }
                     self.command_completion(t, cc::SUCCESS, id);
                 }
@@ -628,13 +635,16 @@ impl Xhci {
         loop {
             let Some(slot) = self.slots[id as usize - 1].as_mut() else { return };
             if !slot.endpoints[1].active() {
+                log::trace!("xhci: endpoint 0 of slot {id} isn't running: {:?}", slot.endpoints[1]);
                 return;
             }
             let mut ring = slot.endpoints[1].ring;
             let Some(t) = ring.peek(&self.mem) else {
+                log::trace!("xhci: endpoint 0 of slot {id}: nothing at {:#x} (cycle {})", ring.dequeue, ring.cycle);
                 slot.endpoints[1].ring = ring;
                 return;
             };
+            log::trace!("xhci: endpoint 0 of slot {id}: TRB {} at {:#x}", t.kind(), t.addr);
             ring.advance();
             slot.endpoints[1].ring = ring;
             let port = slot.port;
@@ -649,6 +659,7 @@ impl Xhci {
                             Some(dev) => dev.control(&setup, &[]),
                             None => Transfer::Stall,
                         };
+                        log::trace!("xhci: slot {id} request {setup:x?}: {result:x?}");
                         let slot = self.slots[id as usize - 1].as_mut().expect("slot checked");
                         match result {
                             Transfer::Data(d) => slot.control_data = d,
@@ -663,7 +674,7 @@ impl Xhci {
                     let len = (t.status & 0x1_ffff) as usize;
                     let (stalled, setup) = (slot.control_stalled, slot.setup.unwrap_or_default());
                     if stalled {
-                        self.stall(id, 1, t.addr);
+                        self.stall(id, 1, &t);
                         return;
                     }
                     let residual = if setup.is_in() {
@@ -699,7 +710,7 @@ impl Xhci {
                         }
                     }
                     if self.slots[id as usize - 1].as_ref().is_some_and(|s| s.control_stalled) {
-                        self.stall(id, 1, t.addr);
+                        self.stall(id, 1, &t);
                         return;
                     }
                     if t.control & trb::IOC != 0 {
@@ -725,14 +736,17 @@ impl Xhci {
         }
     }
 
-    /// Halt an endpoint after a stall, and say so.
-    fn stall(&mut self, id: u8, dci: usize, trb_addr: u64) {
+    /// Halt an endpoint after a stall at TRB `t`, and say so. The endpoint context's dequeue
+    /// pointer is left at that TRB, with its cycle bit, as the specification says: drivers
+    /// (Linux) work out where to restart from it.
+    fn stall(&mut self, id: u8, dci: usize, t: &Trb) {
         if let Some(slot) = &mut self.slots[id as usize - 1] {
             slot.endpoints[dci].halted = true;
             slot.setup = None;
         }
         self.set_ep_state(id, dci, 2); // halted
-        self.transfer_event(trb_addr, cc::STALL, 0, id, dci);
+        self.write_ep_dequeue(id, dci, t.addr | (t.control & trb::CYCLE) as u64);
+        self.transfer_event(t.addr, cc::STALL, 0, id, dci);
     }
 
     /// Run transfer descriptors on a bulk or interrupt endpoint, until one has to wait.
@@ -783,10 +797,11 @@ impl Xhci {
                     if let Some(slot) = &mut self.slots[id as usize - 1] {
                         slot.endpoints[dci].ring = ring;
                     }
-                    self.stall(id, dci, trbs[0].addr);
+                    self.stall(id, dci, &trbs[0]);
                     return;
                 }
                 Transfer::Data(data) => {
+                    log::trace!("xhci: slot {id} endpoint {dci}: {} bytes", data.len());
                     if let Some(slot) = &mut self.slots[id as usize - 1] {
                         slot.endpoints[dci].ring = ring;
                     }
@@ -1181,6 +1196,30 @@ mod tests {
         assert_eq!((desc.len(), desc[0], desc[1]), (18, 18, 1), "device descriptor");
         let cfg = d.control_in(1, [0x80, 6, 0, 2, 0, 0, 0xff, 0], 255);
         assert_eq!(cfg.len(), 34, "a short packet: all of the configuration");
+
+        // A request the device doesn't support (the device qualifier) stalls. The endpoint
+        // context then points at the TRB that stalled: Linux works out from it where to
+        // carry on, and hung the device when it was left stale.
+        let setup_at = d.ep0_at;
+        d.put_trb(setup_at, u64::from_le_bytes([0x80, 6, 0, 6, 0, 0, 10, 0]), 8, trb::SETUP << 10 | trb::IDT | 3 << 16);
+        d.put_trb(setup_at + 16, BUF, 10, trb::DATA << 10 | 1 << 16);
+        d.put_trb(setup_at + 32, 0, 0, trb::STATUS << 10 | trb::IOC);
+        d.ep0_at += 48;
+        d.w32(DOORBELLS + 4, 1);
+        let (param, status, _) = d.next_event().expect("the stall");
+        assert_eq!((param, status >> 24), (setup_at + 16, cc::STALL));
+        let mut deq = [0u8; 8];
+        d.mem.read(OUT_CTX + 32 + 8, &mut deq).unwrap();
+        assert_eq!(u64::from_le_bytes(deq), (setup_at + 16) | 1, "dequeue at the stalled TRB, cycle 1");
+        // The driver resets the endpoint and moves its dequeue pointer past the transfer.
+        assert_eq!(d.command(0, trb::RESET_ENDPOINT << 10 | 1 << 16 | 1 << 24).0, cc::SUCCESS);
+        assert_eq!(d.command(d.ep0_at | 1, trb::SET_TR_DEQUEUE << 10 | 1 << 16 | 1 << 24).0, cc::SUCCESS);
+        let desc = d.control_in(1, [0x80, 6, 0, 1, 0, 0, 18, 0], 18);
+        assert_eq!(desc.len(), 18, "control transfers work again");
+        // Stopping leaves the dequeue pointer at the next TRB to run.
+        assert_eq!(d.command(0, trb::STOP_ENDPOINT << 10 | 1 << 16 | 1 << 24).0, cc::SUCCESS);
+        d.mem.read(OUT_CTX + 32 + 8, &mut deq).unwrap();
+        assert_eq!(u64::from_le_bytes(deq), d.ep0_at | 1);
 
         // Configure EP1 IN (DCI 3), interrupt.
         d.mem.write(IN_CTX + 4, &(1u32 << 3 | 1).to_le_bytes()).unwrap();
