@@ -83,6 +83,7 @@ fn main() -> ferro_vmm::Result<()> {
         usb_storage: Vec::new(),
         sound: None,
         clipboard: None,
+        balloon: None,
         gic: ferro_vmm::GicKind::Emulated,
         nested: false,
     };

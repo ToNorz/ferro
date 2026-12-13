@@ -276,6 +276,12 @@ it yet.
   boot menus) goes to `console.log` in the VM's bundle; `ferro --run <name> --headless` runs
   the VM with only the serial console, in the terminal.
 - Its disk is `/dev/vda`, with installer ISOs read-only after it, plus an entropy source.
+  The disk image only takes up the space the guest uses: it accepts TRIM, so after
+  `sudo fstrim -av` in the guest (or its weekly `fstrim.timer`) the space of deleted files
+  goes back to the Mac.
+- Memory the guest frees goes back to macOS within seconds (the guest's `virtio_balloon`
+  driver reports it), and when macOS runs short of memory the guest is asked to give up
+  more, dropping its disk cache first, as on the Apple engine.
 - With networking on, the guest gets a virtio network card on a private NAT, like the QEMU
   engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
   that comes with Ferro's QEMU.
@@ -374,6 +380,7 @@ src/
   manager.rs    VM operations: create, start, signal, clone, delete, resize, snapshots, IP lookup
   machine.rs    VmConfig -> VZVirtualMachineConfiguration (all the virtual devices)
   runner.rs     Runs one VM: AppKit window, full screen, menus, memory balloon, suspend/resume
+  memory_watch.rs  Shrinks and grows a VM's memory balloon as macOS needs memory (both own engines)
   macos.rs      macOS guests: restore image download, platform setup, installer, progress protocol
   windows.rs    Windows guests: the setup disk that gets Windows 11 past its TPM checks
   qemu.rs       The QEMU engine: finds QEMU, builds its command line, controls it over QMP

@@ -113,6 +113,33 @@ impl GuestMemory {
         Ok(())
     }
 
+    /// Give the host memory behind the whole host pages in `[addr, addr + len)` back to the
+    /// system: the guest has said it doesn't need what's there (a balloon, or free page
+    /// reporting). The pages stay mapped; touched again, they read as zeros (or, if the system
+    /// hadn't needed them yet, as before). Returns how many bytes were given back.
+    pub fn discard(&self, addr: u64, len: u64) -> Result<u64> {
+        if !self.contains(addr, len) {
+            return Err(Error::GuestMemory { addr, len });
+        }
+        let page = page_size();
+        let start = addr.next_multiple_of(page);
+        let end = (addr + len) / page * page;
+        if end <= start {
+            return Ok(0);
+        }
+        let host = self.host_ptr(start, (end - start) as usize)?;
+        #[cfg(target_os = "macos")]
+        let advice = libc::MADV_FREE_REUSABLE;
+        #[cfg(not(target_os = "macos"))]
+        let advice = libc::MADV_DONTNEED;
+        // SAFETY: the range is whole pages inside the mapping; the advice only drops their
+        // contents, which nothing holds references into.
+        if unsafe { libc::madvise(host.cast(), (end - start) as usize, advice) } != 0 {
+            return Err(Error::Os { context: "giving guest memory back", source: std::io::Error::last_os_error() });
+        }
+        Ok(end - start)
+    }
+
     /// Read a little-endian `u16`.
     pub fn read_u16(&self, addr: u64) -> Result<u16> {
         let mut b = [0; 2];
@@ -179,6 +206,22 @@ mod tests {
 
     fn mem() -> GuestMemory {
         GuestMemory::new(BASE, 1 << 20).unwrap()
+    }
+
+    #[test]
+    fn discarded_memory_takes_new_writes_and_only_whole_pages_go() {
+        let page = page_size();
+        let mem = GuestMemory::new(0x4000_0000, 8 * page).unwrap();
+        mem.write(0x4000_0000, &vec![0xab; (8 * page) as usize]).unwrap();
+        // Half a page either side of three whole pages: only the three go.
+        assert_eq!(mem.discard(0x4000_0000 + page / 2, 4 * page).unwrap(), 3 * page);
+        assert_eq!(mem.read_u32(0x4000_0000).unwrap(), 0xabab_abab, "a partial page is kept");
+        // The guest uses the memory again: it holds what it's given.
+        mem.write(0x4000_0000 + page, &vec![0x5a; page as usize]).unwrap();
+        let mut back = vec![0; page as usize];
+        mem.read(0x4000_0000 + page, &mut back).unwrap();
+        assert!(back.iter().all(|&b| b == 0x5a));
+        assert!(mem.discard(0x4000_0000 + 7 * page, 2 * page).is_err(), "past the end of RAM");
     }
 
     #[test]

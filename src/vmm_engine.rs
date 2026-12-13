@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use ferro_vmm::audio::{CoreAudio, SoundSpec};
 use ferro_vmm::clipboard::Clipboard;
+use ferro_vmm::devices::virtio::balloon::BalloonControl;
 use ferro_vmm::display::Screen;
 use ferro_vmm::fs::{FsSpec, SharedDir};
 use ferro_vmm::net::{NetSpec, Slirp};
@@ -185,6 +186,28 @@ fn start_signal_thread(control: Arc<Control>) -> Result<()> {
     Ok(())
 }
 
+/// Every few seconds while the VM runs, let the guest keep as much memory as macOS can spare
+/// (see `memory_watch`), through its balloon. Memory the guest frees goes back regardless,
+/// through the balloon's free page reporting.
+fn start_memory_watch(control: Arc<Control>, balloon: Arc<BalloonControl>, full: u64) -> Result<()> {
+    std::thread::Builder::new().name("memory-watch".into()).spawn(move || {
+        let mut watch = crate::memory_watch::MemoryWatch::default();
+        loop {
+            std::thread::sleep(crate::memory_watch::TICK);
+            let running =
+                control.handle.lock().expect("VM handle lock poisoned").as_ref().is_some_and(|h| !h.is_paused());
+            if !running {
+                continue;
+            }
+            if let Some((target, why)) = watch.tick(full, balloon.guest_memory(full)) {
+                status(&why);
+                balloon.set_guest_memory(full, target);
+            }
+        }
+    })?;
+    Ok(())
+}
+
 /// Forward the terminal to the serial console, for `--headless`.
 fn start_stdin_thread(control: Arc<Control>) -> Result<()> {
     std::thread::Builder::new().name("console-input".into()).spawn(move || {
@@ -308,6 +331,7 @@ impl Boot {
             // Sound through the Mac's default devices; the microphone only if allowed.
             sound: cfg.audio.then(|| SoundSpec { backend: Arc::new(CoreAudio), input: cfg.microphone }),
             clipboard: None,
+            balloon: None,
             gic: if wants_kernel_gic() { GicKind::Hypervisor } else { GicKind::Emulated },
             // Nested virtualization gives the guest EL2 and the hypervisor's GIC.
             nested: cfg.nested_virtualization,
@@ -411,12 +435,16 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     start_signal_thread(control.clone())?;
     // The clipboard, shared with the guest's SPICE agent (spice-vdagent), outlives each boot.
     let clipboard = cfg.clipboard.then(Clipboard::new);
+    // So does the memory balloon, which gives memory back to macOS: memory the guest frees, and
+    // more when macOS runs short.
+    let balloon = BalloonControl::new();
+    start_memory_watch(control.clone(), balloon.clone(), cfg.memory_mib << 20)?;
     if headless {
         start_stdin_thread(control.clone())?;
         if let Some(clipboard) = &clipboard {
             pasteboard::start_thread(clipboard.clone())?;
         }
-        let result = run_vm(&bundle, &boot, &control, None, clipboard, resume);
+        let result = run_vm(&bundle, &boot, &control, None, clipboard, balloon, resume);
         drop(lock);
         return result;
     }
@@ -431,7 +459,7 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         pasteboard::start_timer(clipboard.clone());
     }
     std::thread::Builder::new().name("vm".into()).spawn(move || {
-        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen), clipboard, resume);
+        let result = run_vm(&bundle, &boot, &vm_control, Some(vm_screen), clipboard, balloon, resume);
         drop(lock);
         if let Err(e) = result {
             eprintln!("error: {e:#}");
@@ -449,6 +477,7 @@ fn run_vm(
     control: &Control,
     screen: Option<Screen>,
     clipboard: Option<Arc<Clipboard>>,
+    balloon: Arc<BalloonControl>,
     resume: bool,
 ) -> Result<()> {
     let cfg = &bundle.config;
@@ -472,6 +501,7 @@ fn run_vm(
         spec.display = screen.clone();
         spec.filesystems = shared_folders(cfg);
         spec.clipboard = clipboard.clone();
+        spec.balloon = Some(balloon.clone());
         let exit = boot_once(spec, control, resume_from.take().as_deref())?;
         if control.suspended.load(Ordering::SeqCst) {
             status("suspended; starting it again resumes it");

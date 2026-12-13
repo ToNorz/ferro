@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::audio::SoundSpec;
 use crate::clipboard::Clipboard;
+use crate::devices::virtio::balloon::BalloonControl;
 use crate::display::Screen;
 use crate::fs::{FsSpec, MAX_TAG_LEN};
 use crate::layout::{MAX_VCPUS, RAM_BASE, VIRTIO_MMIO_SLOTS};
@@ -53,6 +54,9 @@ pub struct VmSpec {
     /// A clipboard shared with the guest's SPICE agent (`spice-vdagent`), over a
     /// virtio-console port.
     pub clipboard: Option<Arc<Clipboard>>,
+    /// A memory balloon, through which the host can take memory back from the guest and the
+    /// guest gives back memory it frees.
+    pub balloon: Option<Arc<BalloonControl>>,
     /// Which GIC the guest gets.
     pub gic: GicKind,
     /// Give the vCPUs EL2, so the guest can run VMs of its own. The hypervisor must have
@@ -176,6 +180,7 @@ impl VmSpec {
             + self.display.as_ref().map_or(0, |_| if self.usb_input { 1 } else { 3 })
             + self.sound.is_some() as usize
             + self.clipboard.is_some() as usize
+            + self.balloon.is_some() as usize
     }
 
     /// Check the spec against the hypervisor's limits before building anything.
@@ -242,6 +247,7 @@ pub(crate) mod tests {
             usb_storage: Vec::new(),
             sound: None,
             clipboard: None,
+            balloon: None,
             gic: GicKind::Emulated,
             nested: false,
         }

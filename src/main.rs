@@ -18,6 +18,7 @@ mod kernel;
 mod machine;
 mod macos;
 mod manager;
+mod memory_watch;
 mod pe;
 mod qemu;
 mod runner;

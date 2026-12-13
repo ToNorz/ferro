@@ -356,6 +356,16 @@ impl VmHandle {
     }
 }
 
+/// Whether the device at `base` is a virtio-mmio slot, which a saved state can lack: a device
+/// added after the VM was saved (such as a newer VMM's balloon). Its guest was told only about
+/// the slots it had, so it never touches the new one. (A device that changed kind is still
+/// refused: each saved virtio device names its type.)
+fn virtio_slot_added(base: u64) -> bool {
+    let slots = crate::layout::VIRTIO_MMIO_BASE
+        ..crate::layout::VIRTIO_MMIO_BASE + crate::layout::VIRTIO_MMIO_SLOTS as u64 * crate::layout::VIRTIO_MMIO_SIZE;
+    slots.contains(&base)
+}
+
 impl<H: Hypervisor> Vm<H> {
     /// Build the VM `spec` describes, in the state saved at `path` by
     /// [`VmHandle::save_state`], ready to [`Vm::run`] from where it was. `spec` must
@@ -425,19 +435,33 @@ impl<H: Hypervisor> Vm<H> {
             }
         }
         let devices: Vec<_> = m.bus.devices().collect();
-        if r.count(16)? != devices.len() {
-            return Err(snapshot::bad("the VM has different devices from when it was suspended"));
+        let saved_count = r.count(16)?;
+        let mut saved = Vec::with_capacity(saved_count);
+        for _ in 0..saved_count {
+            saved.push((r.u64()?, r.bytes()?));
         }
+        let mut saved = saved.into_iter().peekable();
         for (base, device) in devices {
-            let saved_base = r.u64()?;
-            if saved_base != base {
-                return Err(snapshot::bad(format!(
-                    "the saved state has a device at {saved_base:#x} where this VM has one at {base:#x}"
-                )));
+            match saved.peek() {
+                Some(&(saved_base, bytes)) if saved_base == base => {
+                    saved.next();
+                    let mut d = StateReader::new(bytes);
+                    device.lock().expect("device lock poisoned").restore(&mut d)?;
+                    d.finish(&format!("device at {base:#x}"))?;
+                }
+                // A virtio slot added since the VM was saved (a newer VMM's device, say): the
+                // guest was never told about it, so it stays as built.
+                _ if virtio_slot_added(base) => {}
+                Some(&(saved_base, _)) => {
+                    return Err(snapshot::bad(format!(
+                        "the saved state has a device at {saved_base:#x} where this VM has one at {base:#x}"
+                    )));
+                }
+                None => return Err(snapshot::bad("the VM has different devices from when it was suspended")),
             }
-            let mut d = StateReader::new(r.bytes()?);
-            device.lock().expect("device lock poisoned").restore(&mut d)?;
-            d.finish(&format!("device at {base:#x}"))?;
+        }
+        if saved.next().is_some() {
+            return Err(snapshot::bad("the VM has different devices from when it was suspended"));
         }
         let counter = r.u64()?;
         r.finish("machine")?;
@@ -531,6 +555,29 @@ mod tests {
         assert_eq!(hv.gic.restored.lock().unwrap().as_deref(), Some(&b"the GIC's own bytes"[..]));
 
         // A VM with the VMM's own GIC can't take it.
+        assert!(Vm::restore(MockHypervisor::new(vec![]), spec(1), &path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_vm_saved_without_a_balloon_resumes_with_one() {
+        use crate::devices::virtio::balloon::BalloonControl;
+        use crate::spec::tests::spec;
+        let path = std::env::temp_dir().join(format!("ferro-vmm-balloon-{}.state", std::process::id()));
+        let vm = Vm::new(MockHypervisor::new(vec![vec![]]), spec(1)).unwrap();
+        vm.machine.write_state(&mut File::create(&path).unwrap()).unwrap();
+        drop(vm);
+
+        let mut with_balloon = spec(1);
+        with_balloon.balloon = Some(BalloonControl::new());
+        assert!(Vm::restore(MockHypervisor::new(vec![]), with_balloon, &path).is_ok(), "a new virtio slot");
+
+        // The other way round, a device the VM no longer has, is refused.
+        let mut with_balloon = spec(1);
+        with_balloon.balloon = Some(BalloonControl::new());
+        let vm = Vm::new(MockHypervisor::new(vec![vec![]]), with_balloon).unwrap();
+        vm.machine.write_state(&mut File::create(&path).unwrap()).unwrap();
+        drop(vm);
         assert!(Vm::restore(MockHypervisor::new(vec![]), spec(1), &path).is_err());
         let _ = std::fs::remove_file(&path);
     }

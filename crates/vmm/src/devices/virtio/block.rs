@@ -1,7 +1,10 @@
 //! virtio-blk: a disk backed by a raw image file.
 //!
 //! Each request is a header (type and starting sector), data buffers, and a status byte
-//! the device writes last. Reads, writes, flushes and the device ID are supported.
+//! the device writes last. Reads, writes, flushes and the device ID are supported, and so
+//! are discard (TRIM) and write-zeroes: they punch holes in the image file, so space the
+//! guest frees (`fstrim`, or deleting files on a filesystem mounted with `discard`) goes back
+//! to macOS instead of the image only ever growing.
 
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
@@ -29,7 +32,21 @@ mod features {
     pub const RO: u64 = 1 << 5;
     /// The device supports flush requests.
     pub const FLUSH: u64 = 1 << 9;
+    /// The device supports discard requests.
+    pub const DISCARD: u64 = 1 << 13;
+    /// The device supports write-zeroes requests.
+    pub const WRITE_ZEROES: u64 = 1 << 14;
 }
+
+/// Ranges are freed in units of this many bytes, the APFS block size; discards are rounded
+/// in to them.
+const DISCARD_ALIGN: u64 = 4096;
+/// The most sectors in one discard or write-zeroes range: 1 GiB.
+const MAX_DISCARD_SECTORS: u32 = (1 << 30) / SECTOR_SIZE as u32;
+/// The most ranges in one discard or write-zeroes request.
+const MAX_DISCARD_SEG: u32 = 32;
+/// Size of the config space: up to and including `write_zeroes_may_unmap`.
+const CONFIG_LEN: usize = 60;
 
 /// Request types.
 mod request {
@@ -37,6 +54,8 @@ mod request {
     pub const OUT: u32 = 1;
     pub const FLUSH: u32 = 4;
     pub const GET_ID: u32 = 8;
+    pub const DISCARD: u32 = 11;
+    pub const WRITE_ZEROES: u32 = 13;
 }
 
 /// Request status values.
@@ -56,7 +75,7 @@ pub struct Block {
     /// Size in sectors. A trailing partial sector is not visible.
     sectors: u64,
     id: [u8; ID_LEN],
-    config: [u8; 16],
+    config: [u8; CONFIG_LEN],
 }
 
 impl Block {
@@ -76,10 +95,19 @@ impl Block {
         let mut id_bytes = [0; ID_LEN];
         let n = id.len().min(ID_LEN);
         id_bytes[..n].copy_from_slice(&id.as_bytes()[..n]);
-        // Config space: capacity (u64), size_max (u32, unused), seg_max (u32).
-        let mut config = [0; 16];
+        // Config space: capacity (u64), size_max (u32, unused), seg_max (u32), geometry,
+        // blk_size, topology, writeback and num_queues (unused), then the discard and
+        // write-zeroes limits.
+        let mut config = [0; CONFIG_LEN];
         config[0..8].copy_from_slice(&sectors.to_le_bytes());
         config[12..16].copy_from_slice(&SEG_MAX.to_le_bytes());
+        config[36..40].copy_from_slice(&MAX_DISCARD_SECTORS.to_le_bytes());
+        config[40..44].copy_from_slice(&MAX_DISCARD_SEG.to_le_bytes());
+        config[44..48].copy_from_slice(&((DISCARD_ALIGN / SECTOR_SIZE) as u32).to_le_bytes());
+        config[48..52].copy_from_slice(&MAX_DISCARD_SECTORS.to_le_bytes());
+        config[52..56].copy_from_slice(&MAX_DISCARD_SEG.to_le_bytes());
+        // write_zeroes_may_unmap: zeroed ranges may become holes.
+        config[56] = 1;
         Block { file, read_only, sectors, id: id_bytes, config }
     }
 
@@ -108,6 +136,8 @@ impl Block {
                     status::IOERR
                 }
             },
+            request::DISCARD | request::WRITE_ZEROES if self.read_only => status::IOERR,
+            request::DISCARD | request::WRITE_ZEROES => self.free(kind == request::WRITE_ZEROES, &mut reader)?,
             request::GET_ID if data_len >= ID_LEN => {
                 writer.write_all(&self.id)?;
                 status::OK
@@ -153,6 +183,64 @@ impl Block {
         status::OK
     }
 
+    /// A discard or write-zeroes request: a list of ranges, each a starting sector, a number
+    /// of sectors and flags. Discarded ranges go back to macOS where they cover whole blocks
+    /// (what's left reads as before or as zeros, either of which a discard allows); zeroed
+    /// ranges read as zeros, as holes where they can be.
+    fn free(&mut self, zero: bool, reader: &mut ChainReader) -> Result<u8> {
+        let count = reader.remaining() / 16;
+        if count == 0 || count > MAX_DISCARD_SEG as usize {
+            return Ok(status::IOERR);
+        }
+        for _ in 0..count {
+            let mut range = [0; 16];
+            reader.read_exact(&mut range)?;
+            let sector = u64::from_le_bytes(range[0..8].try_into().unwrap());
+            let sectors = u32::from_le_bytes(range[8..12].try_into().unwrap());
+            let flags = u32::from_le_bytes(range[12..16].try_into().unwrap());
+            // Discard defines no flags; write-zeroes defines only "unmap".
+            if sectors > MAX_DISCARD_SECTORS || flags & !(zero as u32) != 0 {
+                return Ok(status::UNSUPP);
+            }
+            let len = sectors as u64 * SECTOR_SIZE;
+            if !self.in_range(sector, len as usize) {
+                return Ok(status::IOERR);
+            }
+            let start = sector * SECTOR_SIZE;
+            if let Err(e) = self.free_range(start, len, zero) {
+                log::warn!("virtio-blk: freeing {len:#x} bytes at {start:#x} failed: {e}");
+                return Ok(status::IOERR);
+            }
+        }
+        Ok(status::OK)
+    }
+
+    /// Free `len` bytes of the image at `start`; with `zero`, make sure all of it reads as zeros.
+    fn free_range(&self, start: u64, len: u64, zero: bool) -> std::io::Result<()> {
+        let end = start + len;
+        let (inner_start, inner_end) = (start.next_multiple_of(DISCARD_ALIGN), end / DISCARD_ALIGN * DISCARD_ALIGN);
+        let punched = inner_end > inner_start && punch_hole(&self.file, inner_start, inner_end - inner_start).is_ok();
+        if !zero {
+            return Ok(());
+        }
+        let zeros = |from: u64, to: u64| -> std::io::Result<()> {
+            let buf = vec![0; (to - from).min(MAX_CHUNK as u64) as usize];
+            let mut at = from;
+            while at < to {
+                let n = (to - at).min(buf.len() as u64) as usize;
+                self.file.write_all_at(&buf[..n], at)?;
+                at += n as u64;
+            }
+            Ok(())
+        };
+        if punched {
+            zeros(start, inner_start)?;
+            zeros(inner_end, end)
+        } else {
+            zeros(start, end)
+        }
+    }
+
     fn write(&mut self, sector: u64, reader: &mut ChainReader, mem: &GuestMemory) -> u8 {
         let len = reader.remaining();
         if !self.in_range(sector, len) {
@@ -175,13 +263,39 @@ impl Block {
     }
 }
 
+/// Turn `len` bytes of `file` at `offset` (both multiples of [`DISCARD_ALIGN`]) into a hole:
+/// the space goes back to the filesystem and the range reads as zeros.
+fn punch_hole(file: &File, offset: u64, len: u64) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    // SAFETY: F_PUNCHHOLE takes a pointer to an fpunchhole_t, which outlives the call.
+    let r = unsafe {
+        let mut args: libc::fpunchhole_t = std::mem::zeroed();
+        args.fp_offset = offset as libc::off_t;
+        args.fp_length = len as libc::off_t;
+        libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &args)
+    };
+    #[cfg(not(target_os = "macos"))]
+    // SAFETY: fallocate on an open file descriptor has no other preconditions.
+    let r = unsafe {
+        libc::fallocate(
+            file.as_raw_fd(),
+            libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+            offset as libc::off_t,
+            len as libc::off_t,
+        )
+    };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 impl VirtioDevice for Block {
     fn device_type(&self) -> u32 {
         device_type::BLOCK
     }
 
     fn features(&self) -> u64 {
-        features::SEG_MAX | features::FLUSH | if self.read_only { features::RO } else { 0 }
+        let writable = if self.read_only { features::RO } else { features::DISCARD | features::WRITE_ZEROES };
+        features::SEG_MAX | features::FLUSH | writable
     }
 
     fn queue_max_sizes(&self) -> &[u16] {
@@ -269,6 +383,63 @@ mod tests {
         file.seek(SeekFrom::Start(7 * 512)).unwrap();
         file.read_exact(&mut buf).unwrap();
         assert_eq!(buf, vec![0xab; 512]);
+    }
+
+    /// A discard or write-zeroes request for `ranges` of (sector, sectors, flags).
+    fn free_request(d: &mut Driver, kind: u32, ranges: &[(u64, u32, u32)], at: u64) {
+        let list: Vec<u8> = ranges
+            .iter()
+            .flat_map(|&(sector, n, flags)| {
+                [sector.to_le_bytes().to_vec(), n.to_le_bytes().to_vec(), flags.to_le_bytes().to_vec()].concat()
+            })
+            .collect();
+        d.mem.write(at, &header(kind, 0)).unwrap();
+        d.mem.write(at + 16, &list).unwrap();
+        d.push(&[(at, 16, false), (at + 16, list.len() as u32, false), (at + 0x1000, 1, true)]);
+    }
+
+    #[test]
+    fn discard_gives_space_back_and_write_zeroes_reads_as_zeros() {
+        use std::os::unix::fs::MetadataExt;
+        let (mut blk, mut file) = disk(4096, false); // 2 MiB
+        assert_eq!(
+            blk.features() & (features::DISCARD | features::WRITE_ZEROES),
+            features::DISCARD | features::WRITE_ZEROES
+        );
+        file.sync_all().unwrap();
+        let allocated = |f: &File| f.metadata().unwrap().blocks() * 512;
+        let before = allocated(&file);
+        let mut d = Driver::new(&blk);
+        let req = QUEUE + 0x30000;
+        // Discard the second MiB.
+        free_request(&mut d, request::DISCARD, &[(2048, 2048, 0)], req);
+        // Zero sectors 3..=12: unaligned at both ends.
+        free_request(&mut d, request::WRITE_ZEROES, &[(3, 10, 1)], req + 0x2000);
+        // Flags discard doesn't define are refused.
+        free_request(&mut d, request::DISCARD, &[(0, 8, 1)], req + 0x4000);
+        assert!(blk.process_queue(0, &mut d.queue, &d.mem).unwrap());
+        let statuses: Vec<u8> =
+            [0, 0x2000, 0x4000].iter().map(|o| d.mem.read_u16(req + o + 0x1000).unwrap() as u8).collect();
+        assert_eq!(statuses, [status::OK, status::OK, status::UNSUPP]);
+        assert!(allocated(&file) + (512 << 10) <= before, "{} of {before} bytes still allocated", allocated(&file));
+
+        let mut buf = vec![0; 14 * 512];
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_exact(&mut buf).unwrap();
+        let pattern = |i: usize| (i % 251) as u8;
+        assert!(buf[..3 * 512].iter().enumerate().all(|(i, &b)| b == pattern(i)), "before the range");
+        assert!(buf[3 * 512..13 * 512].iter().all(|&b| b == 0), "the range");
+        assert!(buf[13 * 512..].iter().enumerate().all(|(i, &b)| b == pattern(13 * 512 + i)), "after it");
+    }
+
+    #[test]
+    fn a_read_only_disk_offers_no_discard() {
+        let (mut blk, _) = disk(64, true);
+        assert_eq!(blk.features() & features::DISCARD, 0);
+        let mut d = Driver::new(&blk);
+        free_request(&mut d, request::DISCARD, &[(0, 8, 0)], QUEUE + 0x30000);
+        blk.process_queue(0, &mut d.queue, &d.mem).unwrap();
+        assert_eq!(d.mem.read_u16(QUEUE + 0x31000).unwrap() as u8, status::IOERR);
     }
 
     #[test]

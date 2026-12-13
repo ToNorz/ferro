@@ -24,6 +24,7 @@ use crate::devices::pl061::{POWER_BUTTON_PIN, Pl061};
 use crate::devices::ramfb::{self, Ramfb};
 use crate::devices::usb::{Hid, HidInput, HidKind, UsbDevice};
 use crate::devices::usb_storage::UsbCdrom;
+use crate::devices::virtio::balloon::Balloon;
 use crate::devices::virtio::block::Block;
 use crate::devices::virtio::console::Console;
 use crate::devices::virtio::fs::Fs;
@@ -644,6 +645,10 @@ impl<H: Hypervisor> Vm<H> {
             let console = Console::new(clipboard.clone())?;
             let waker = console.waker();
             virtio.push((Box::new(console), Some(waker)));
+        }
+        // Last, so VMs saved before there was a balloon keep their devices' slots.
+        if let Some(control) = &spec.balloon {
+            virtio.push((Box::new(Balloon::new(control.clone())), Some(control.waker.clone())));
         }
         let virtio_slots = virtio.len();
         for (slot, (device, waker)) in virtio.into_iter().enumerate() {

@@ -26,7 +26,11 @@ to the guest with a device tree.
   `ArmVirtQemu`, from disks or an installer ISO) or directly from a kernel `Image`.
 - A serial console (PL011) and a real-time clock (PL031).
 - virtio block devices (the system disk, plus read-only extras) and a virtio entropy
-  source.
+  source. The disk takes discard (TRIM), so space the guest frees goes back to the host's
+  filesystem.
+- A memory balloon (virtio-balloon) with free page reporting: memory the guest frees goes
+  back to the host as it's freed, and the host can ask for more through
+  `devices::virtio::balloon::BalloonControl`.
 - A power button the guest can act on, so Ferro can ask Linux to shut down cleanly.
 - A virtio network card on user-mode NAT (libslirp, loaded at run time), with DHCP, DNS,
   IPv6 and port forwarding.
@@ -77,6 +81,7 @@ let spec = VmSpec {
     usb_storage: Vec::new(),
     sound: None,
     clipboard: None,
+    balloon: None,
     gic: ferro_vmm::GicKind::Emulated,
     nested: false,
 };
@@ -135,7 +140,7 @@ src/
     xhci.rs             XHCI USB host controller
     usb.rs              USB devices: HID keyboard and tablet
     usb_storage.rs      USB DVD drive (bulk-only mass storage, SCSI)
-    virtio/             virtio over MMIO: split virtqueues, block, console, filesystem, GPU, input, network, entropy, sound
+    virtio/             virtio over MMIO: split virtqueues, balloon, block, console, filesystem, GPU, input, network, entropy, sound
   net/                network backends: user-mode NAT through libslirp
   audio/              audio backends: Core Audio
   clipboard.rs        clipboard sharing: the SPICE agent protocol

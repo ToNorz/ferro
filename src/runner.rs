@@ -30,6 +30,7 @@ use crate::bundle::Bundle;
 use crate::config::{Engine, GuestOs};
 use crate::fullscreen;
 use crate::machine::{self, BuildOptions, Console};
+use crate::memory_watch::{MemoryWatch, TICK};
 use crate::util::{completion_result, ns_error, ns_str};
 
 pub struct RunOptions {
@@ -84,59 +85,6 @@ fn restore_terminal() {
 fn exit(code: i32) -> ! {
     restore_terminal();
     std::process::exit(code)
-}
-
-const PRESSURE_WARN: i32 = 2;
-const PRESSURE_CRITICAL: i32 = 4;
-
-/// Start taking memory from the guest once macOS has less than this percentage free.
-const FREE_PCT_LOW: i32 = 20;
-/// Only give memory back once macOS has at least this percentage free.
-const FREE_PCT_HIGH: i32 = 35;
-
-fn sysctl_i32(name: &std::ffi::CStr, default: i32) -> i32 {
-    let mut value = default;
-    let mut len = std::mem::size_of::<i32>();
-    let r = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut len, std::ptr::null_mut(), 0) };
-    if r == 0 { value } else { default }
-}
-
-/// macOS's memory pressure level: 1 normal, [`PRESSURE_WARN`] or [`PRESSURE_CRITICAL`].
-fn host_memory_pressure() -> i32 {
-    sysctl_i32(c"kern.memorystatus_vm_pressure_level", 1)
-}
-
-/// Percentage of the Mac's memory that is free or cheap to reclaim, as `memory_pressure` reports it.
-fn host_free_percent() -> i32 {
-    sysctl_i32(c"kern.memorystatus_level", 100)
-}
-
-/// The memory watch's next move for a guest with `full` bytes of memory whose balloon target is
-/// `current`, given how much memory macOS has to spare.
-#[derive(Debug, PartialEq, Eq)]
-enum BalloonMove {
-    Shrink(u64),
-    Hold,
-    Grow(u64),
-}
-
-fn balloon_move(full: u64, current: u64, free_pct: i32, pressure: i32) -> BalloonMove {
-    const MIB: u64 = 1 << 20;
-    // Small steps let the guest drop disk cache first instead of losing memory it is using.
-    let step = (full / 8).max(256 * MIB);
-    // The guest can't tell us what it needs, so never squeeze it below this.
-    let floor = (full / 4).max(full.min(1 << 30)) & !(MIB - 1);
-    let current = current.min(full);
-    let tight = pressure >= PRESSURE_WARN || free_pct < FREE_PCT_LOW;
-    let roomy = pressure < PRESSURE_WARN && free_pct >= FREE_PCT_HIGH;
-    if tight && current > floor {
-        let step = if pressure >= PRESSURE_CRITICAL { step * 2 } else { step };
-        BalloonMove::Shrink(current.saturating_sub(step).max(floor) & !(MIB - 1))
-    } else if roomy && current < full {
-        BalloonMove::Grow((current + step).min(full) & !(MIB - 1))
-    } else {
-        BalloonMove::Hold
-    }
 }
 
 fn state_name(state: VZVirtualMachineState) -> &'static str {
@@ -306,7 +254,7 @@ pub struct Ivars {
     shutdown_requested: Cell<bool>,
     last_state: Cell<isize>,
     /// Memory-watch ticks in a row where the host could spare more memory for the guest.
-    calm_ticks: Cell<u32>,
+    memory_watch: std::cell::RefCell<MemoryWatch>,
 }
 
 define_class!(
@@ -466,7 +414,7 @@ impl Controller {
             hint: OnceCell::new(),
             shutdown_requested: Cell::new(false),
             last_state: Cell::new(-1),
-            calm_ticks: Cell::new(0),
+            memory_watch: std::cell::RefCell::new(MemoryWatch::default()),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -677,9 +625,6 @@ impl Controller {
     /// driver; otherwise a guest holds on to everything it has touched, mostly as disk cache.
     /// The guest gets its memory back, also a step at a time, once macOS has room again.
     fn start_memory_watch(&self) {
-        const TICK_SECS: f64 = 5.0;
-        /// How long the host must stay roomy before each step of memory goes back to the guest.
-        const CALM_TICKS: u32 = 3;
         let this = self.retain();
         let block = RcBlock::new(move |_timer| {
             if this.state() != VZVirtualMachineState::Running {
@@ -693,34 +638,11 @@ impl Controller {
             };
             let full = this.ivars().bundle.config.memory_mib << 20;
             let current = unsafe { balloon.targetVirtualMachineMemorySize() };
-            let free_pct = host_free_percent();
-            let calm = &this.ivars().calm_ticks;
-            let target = match balloon_move(full, current, free_pct, host_memory_pressure()) {
-                BalloonMove::Shrink(target) => {
-                    calm.set(0);
-                    status(&format!(
-                        "macOS has {free_pct}% memory free; asking the guest to shrink to {} MiB",
-                        target >> 20
-                    ));
-                    target
-                }
-                BalloonMove::Grow(target) => {
-                    calm.set(calm.get() + 1);
-                    if calm.get() < CALM_TICKS {
-                        return;
-                    }
-                    calm.set(0);
-                    status(&format!("macOS has {free_pct}% memory free; the guest can grow to {} MiB", target >> 20));
-                    target
-                }
-                BalloonMove::Hold => {
-                    calm.set(0);
-                    return;
-                }
-            };
+            let Some((target, why)) = this.ivars().memory_watch.borrow_mut().tick(full, current) else { return };
+            status(&why);
             unsafe { balloon.setTargetVirtualMachineMemorySize(target) };
         });
-        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK_SECS, true, &block) };
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(TICK.as_secs_f64(), true, &block) };
     }
 
     fn build_window(&self) {
@@ -957,42 +879,5 @@ impl Controller {
         ));
         main.addItem(&submenu("Window", vec![item("Minimize", Some(sel!(performMiniaturize:)), "m", cmd, false)]));
         NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const GIB: u64 = 1 << 30;
-
-    #[test]
-    fn holds_while_macos_has_room() {
-        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, 1), BalloonMove::Hold);
-        // Between the thresholds nothing moves either way.
-        assert_eq!(balloon_move(8 * GIB, 6 * GIB, 25, 1), BalloonMove::Hold);
-    }
-
-    #[test]
-    fn shrinks_in_steps_down_to_the_floor() {
-        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 10, 1), BalloonMove::Shrink(7 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, PRESSURE_WARN), BalloonMove::Shrink(7 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, PRESSURE_CRITICAL), BalloonMove::Shrink(6 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 2 * GIB + GIB / 2, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(2 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 2 * GIB, 5, PRESSURE_CRITICAL), BalloonMove::Hold);
-    }
-
-    #[test]
-    fn small_guests_keep_at_least_a_gigabyte() {
-        assert_eq!(balloon_move(2 * GIB, 2 * GIB, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(GIB + GIB / 2));
-        assert_eq!(balloon_move(2 * GIB, GIB + GIB / 2, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(GIB));
-        assert_eq!(balloon_move(GIB, GIB, 5, PRESSURE_CRITICAL), BalloonMove::Hold);
-    }
-
-    #[test]
-    fn grows_back_in_steps() {
-        assert_eq!(balloon_move(8 * GIB, 2 * GIB, 40, 1), BalloonMove::Grow(3 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 7 * GIB + GIB / 2, 40, 1), BalloonMove::Grow(8 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 6 * GIB, 40, PRESSURE_WARN), BalloonMove::Shrink(5 * GIB));
     }
 }
