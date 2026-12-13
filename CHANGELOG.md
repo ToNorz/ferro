@@ -8,47 +8,40 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### Added
 
-- **The Ferro engine (early).** Ferro now has a virtual machine monitor of its own, written
-  in Rust on Hypervisor.framework (`crates/vmm`, the `ferro-vmm` crate): a userspace GICv3,
-  the virtual timer, PSCI, a PL011 serial console, a PL031 clock, virtio block and entropy
-  devices and a power button, described to the guest with a device tree. Pick **Ferro**
-  under *Boot ▸ Engine* for an ARM64 Linux VM.
-- **Sound on the Ferro engine.** With **Sound** on, Ferro-engine VMs get a virtio sound
-  card that plays through the Mac's default output with Core Audio, and records from the
-  microphone when **Microphone** is on. Playback keeps time with the Mac's audio clock and
-  carries on where it was after a suspend.
-- **Faster interrupts on the Ferro engine.** On macOS 15 and later, Ferro-engine VMs use
-  Hypervisor.framework's own interrupt controller, so disk and network interrupts no longer
-  leave the kernel (small disk reads are 3 to 4 times faster). Saved states from earlier
-  builds of the Ferro engine can't be resumed; start those VMs afresh.
-- **Boot screens on the Ferro engine.** VMs in a window start with a glowing Ferro logo
-  instead of the firmware's TianoCore one, until the boot menu or the OS appears, and
-  distributions now show their own boot logo (Kali's, for one) rather than boot messages.
-- **Clipboard sharing on the Ferro engine.** With **Clipboard** on, text copied on the Mac
-  can be pasted in a Linux guest running `spice-vdagent`, and the other way round, as on
-  the Apple engine.
-- **Suspend on the Ferro engine.** **Suspend** saves a running Ferro-engine VM to disk and
-  starting it again resumes it, as on the other engines, so snapshots keep its session too.
-  Its window has **Pause** and **Suspend to Disk** in the Machine menu.
-- **UEFI boot on the Ferro engine.** Ferro-engine VMs boot installer ISOs and installed
-  systems through UEFI firmware, as on the other engines, with the boot logo and menus on
-  screen. Choosing a kernel to boot directly is now optional.
-- **Shared folders on the Ferro engine,** over virtio-fs with Ferro's own file server, the
-  same way as on the Apple engine: `mount -t virtiofs ferro /mnt` in a Linux guest.
-- **A window for the Ferro engine.** Its VMs get a virtio display, keyboard and mouse in a
-  window of their own. The guest's resolution follows the window, and the mouse needs no
-  capturing.
-- **Networking on the Ferro engine.** VMs with networking on get a virtio network card on a
-  private NAT, like the QEMU engine's (the guest is 10.0.2.15 and reaches the Mac at
-  10.0.2.2), through the libslirp that comes with Ferro's QEMU.
+- **The Ferro engine.** Ferro now has a virtual machine monitor of its own, written in Rust
+  on Hypervisor.framework (`crates/vmm`, the `ferro-vmm` crate). Pick **Ferro** under
+  *Boot ▸ Engine* for an ARM64 Linux VM and install it from an ISO, as with the other
+  engines. Its VMs get:
+  - UEFI boot of installer ISOs and installed systems, with a glowing Ferro logo while the
+    firmware starts and then the distribution's own boot logo; or a kernel and initrd
+    booted directly.
+  - A window with a display, keyboard and mouse (USB ones, so the firmware's menus and GRUB
+    take them too). The guest's resolution follows the window, the mouse needs no
+    capturing, and full screen keeps the menu bar out of the way.
+  - Networking on a private NAT, like the QEMU engine's (the guest is 10.0.2.15 and reaches
+    the Mac at 10.0.2.2), through the libslirp that comes with Ferro's QEMU.
+  - Shared folders over virtio-fs with Ferro's own file server: `mount -t virtiofs ferro
+    /mnt` in the guest, as on the Apple engine.
+  - Sound through Core Audio, keeping time with the Mac's audio clock, and the microphone
+    when **Microphone** is on.
+  - Clipboard sharing with a guest running `spice-vdagent`, as on the Apple engine.
+  - **Pause**, and **Suspend** to disk, resumed on the next start; snapshots of a suspended
+    VM keep its session.
+  - On macOS 15 and later, Hypervisor.framework's own interrupt controller, which makes disk
+    and network I/O several times faster.
+  - Nested virtualization on M3 and newer Macs with macOS 15 (new, and not yet tested on
+    such a Mac).
 - Linux VMs can choose a kernel and initrd to boot directly under *Boot*, on any engine.
 
 ### Changed
 
 - Ferro.app is signed with the `com.apple.security.hypervisor` entitlement as well, which
-  the Ferro engine needs.
+  the Ferro engine needs, and `com.apple.security.device.audio-input`, for Ferro-engine VMs
+  with **Microphone** on.
 - Ferro is now a Cargo workspace: the app, and `crates/vmm`.
 - Ad hoc signed builds leave the app off the hardened runtime, as they already did for
   QEMU, so it can load QEMU's libslirp. Developer ID builds are unchanged.
@@ -219,7 +212,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/tonorz/ferro/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tonorz/ferro/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonorz/ferro/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/tonorz/ferro/compare/v0.2.0...v0.2.1
