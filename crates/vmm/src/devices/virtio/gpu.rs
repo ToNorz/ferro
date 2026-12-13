@@ -175,7 +175,11 @@ impl Gpu {
     fn command(&mut self, req: &[u8], mem: &GuestMemory) -> Result<(u32, Vec<u8>)> {
         let body = &req[HEADER_LEN..];
         Ok(match u32_at(req, 0) {
-            cmd::GET_DISPLAY_INFO => (cmd::OK_DISPLAY_INFO, self.display_info()),
+            cmd::GET_DISPLAY_INFO => {
+                let (w, h) = self.screen.preferred_size();
+                log::debug!("virtio-gpu: the guest asked for the display's size: {w}x{h}");
+                (cmd::OK_DISPLAY_INFO, self.display_info())
+            }
             cmd::RESOURCE_CREATE_2D => (self.create_2d(body), Vec::new()),
             cmd::RESOURCE_UNREF => (self.unref(u32_at(body, 0)), Vec::new()),
             cmd::SET_SCANOUT => (self.set_scanout(Rect::parse(body), u32_at(body, 16), u32_at(body, 20)), Vec::new()),
