@@ -308,7 +308,6 @@ impl FerroApp {
                     return self.error(format!("This VM runs on QEMU, which isn't ready: {why}"), cx);
                 }
                 let has_iso = image.is_some();
-                let ferro_engine = f.effective_engine() == Engine::Ferro;
                 let vm = NewVm {
                     name: name.clone(),
                     os: f.os,
@@ -324,9 +323,7 @@ impl FerroApp {
                 if self.report("Couldn't create the VM", result, cx).is_some() {
                     self.page = Page::Vm(name.clone());
                     self.info(
-                        if ferro_engine {
-                            format!("Created {name}. Choose a Linux kernel under Boot, then press Start.")
-                        } else if has_iso && f_os == GuestOs::Windows {
+                        if has_iso && f_os == GuestOs::Windows {
                             format!(
                                 "Created {name}. Press Start, then press a key in the VM's window when it asks to boot from the installer."
                             )
@@ -383,7 +380,7 @@ impl FerroApp {
                 (_, Engine::Apple) => "Apple's Virtualization framework, built into macOS",
                 (_, Engine::Qemu) => "QEMU with Hypervisor.framework: native speed, broader device support",
                 (_, Engine::Ferro) => {
-                    "Ferro's own VMM (early): boots a Linux kernel you choose under Boot, with a serial console and disks"
+                    "Ferro's own virtual machine monitor: Linux from an installer ISO, with display, network, sound, clipboard and shared folders"
                 }
             };
             rows.push(setting_row("Engine", Some(hint.to_string()), control, cx));

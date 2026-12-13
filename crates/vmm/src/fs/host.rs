@@ -129,6 +129,8 @@ fn linux_dev(rdev: u64) -> u32 {
 }
 
 /// FUSE attributes for a host `stat`.
+// `stat`'s field types differ between macOS and Linux, so some casts are no-ops on one.
+#[allow(clippy::unnecessary_cast)]
 pub fn attr(st: &libc::stat) -> Attr {
     let atime = (st.st_atime as u64, st.st_atime_nsec as u32);
     let mtime = (st.st_mtime as u64, st.st_mtime_nsec as u32);

@@ -15,8 +15,10 @@
 //! the PPM file and the VM is stopped.
 
 /// Prints the VMM's log to standard error, at the level `FERRO_VMM_LOG` names.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct Logger;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
         m.level() <= log::max_level()

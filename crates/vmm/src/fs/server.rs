@@ -144,10 +144,14 @@ fn openat(dir: RawFd, name: &[u8], flags: i32, mode: u32) -> Result<OwnedFd, i32
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+// `st_mode` is a u16 on macOS and a u32 on Linux.
+#[allow(clippy::unnecessary_cast)]
 fn is_dir(st: &libc::stat) -> bool {
     st.st_mode as u32 & host::S_IFMT == host::S_IFDIR
 }
 
+// `st_mode` is a u16 on macOS and a u32 on Linux.
+#[allow(clippy::unnecessary_cast)]
 fn is_reg(st: &libc::stat) -> bool {
     st.st_mode as u32 & host::S_IFMT == host::S_IFREG
 }

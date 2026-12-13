@@ -338,11 +338,8 @@ impl FerroApp {
         };
 
         let Some(k) = &c.kernel_boot else {
-            let hint = if c.engine_choice == Engine::Ferro {
-                "None. The Ferro engine boots a kernel directly: choose an ARM64 Linux kernel (vmlinuz or Image)"
-            } else {
-                "None: boots from the disk or installer with EFI. Optional: an ARM64 Linux kernel to boot directly"
-            };
+            let hint =
+                "None: boots from the disk or installer with EFI. Optional: an ARM64 Linux kernel to boot directly";
             let set = |c: &mut VmConfig, kernel: PathBuf| {
                 c.kernel_boot = Some(crate::config::LinuxKernelBoot { kernel, initrd: None, cmdline: String::new() })
             };
@@ -555,7 +552,6 @@ impl FerroApp {
             .collect();
         let name = vm.name.clone();
         let hint = match (c.os, c.engine()) {
-            (_, Engine::Ferro) => "Not available on the Ferro engine yet".to_string(),
             (GuestOs::Linux, Engine::Qemu) => {
                 "Shared over 9p. In the guest: sudo mount -t 9p -o trans=virtio <folder name> /mnt".to_string()
             }
@@ -563,7 +559,8 @@ impl FerroApp {
                 format!("In the guest: sudo mount -t virtiofs {LINUX_SHARE_TAG} /mnt")
             }
             (GuestOs::Linux, _) => "Shared with the guest over virtiofs".to_string(),
-            (GuestOs::Windows, Engine::Apple) => {
+            // Windows VMs don't run on the Ferro engine (`VmConfig::engine` gives them Apple's).
+            (GuestOs::Windows, Engine::Apple | Engine::Ferro) => {
                 "In the guest, install WinFsp and the VirtIO-FS service from the virtio-win drivers".to_string()
             }
             (GuestOs::Windows, Engine::Qemu) => {
@@ -737,8 +734,7 @@ impl FerroApp {
             (Arch::Arm64, Engine::Apple) => "Apple's Virtualization framework".to_string(),
             (Arch::Arm64, Engine::Qemu) => "QEMU, accelerated by Hypervisor.framework".to_string(),
             (Arch::Arm64, Engine::Ferro) => match c.ferro_vmm_ready() {
-                Ok(()) => "Ferro's own VMM on Hypervisor.framework: UEFI or a kernel, display, network, shared folders"
-                    .to_string(),
+                Ok(()) => "Ferro's own virtual machine monitor, on Hypervisor.framework".to_string(),
                 Err(why) => format!("Ferro's own VMM on Hypervisor.framework · {why}"),
             },
         };

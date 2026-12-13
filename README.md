@@ -251,31 +251,34 @@ off at once.
 - Suspend saves the machine to the bundle. Windows on ARM under QEMU can't be suspended:
   its NVMe disk controller can't be saved.
 
-### The Ferro engine (early)
+### The Ferro engine
 
 Ferro also has a virtual machine monitor of its own, written in Rust on Hypervisor.framework
 ([`crates/vmm`](crates/vmm/README.md)). Pick **Ferro** under *Boot ▸ Engine* for an ARM64
-Linux VM and attach an installer ISO, as with the other engines. It's early, and it's a
-separate engine, so the Apple and QEMU engines work as before.
+Linux VM and attach an installer ISO, as with the other engines. It's a separate engine, so
+the Apple and QEMU engines work as before. It runs Linux guests; Windows isn't supported on
+it yet.
 
 - It boots through UEFI firmware (the EDK2 that comes with Ferro's QEMU): an attached ISO
   first, then the installed system. The firmware's settings and boot entries are kept in
-  `ferro-vars.fd` in the VM's bundle. The firmware and boot menus show on screen, but take
-  keyboard input only from the serial console (`ferro --run <name> --headless`) for now.
+  `ferro-vars.fd` in the VM's bundle. A glowing Ferro logo shows while the firmware starts,
+  then the boot menu and the distribution's own boot logo.
 - Or it boots a kernel directly, if you choose one (`vmlinuz` or `Image`) and its initrd
   under *Boot*. The command line defaults to `root=/dev/vda1 rw` (set
   `kernel_boot.cmdline` in the VM's `config.json` to change it), and `console=ttyAMA0` is
   always added.
-- The VM gets a serial console (in `console.log`, or the terminal with
-  `ferro --run <name> --headless`), its disk as `/dev/vda`, installer ISOs read-only after
-  it, an entropy source and a power button, which **Shut Down** presses.
+- The VM opens in a window with a display, keyboard and mouse: USB ones, which the firmware's
+  menus and GRUB take too (virtio ones for a kernel booted directly). The guest's resolution
+  follows the window (one guest pixel per point), the pointer moves in and out freely with
+  nothing to capture, and full screen (⌃⌘F) keeps the menu bar out of the way. The Machine
+  menu pauses, suspends, shuts down (by pressing the guest's power button) and forces off.
+- In a window the screen is the guest's console. The serial port's output (the firmware and
+  boot menus) goes to `console.log` in the VM's bundle; `ferro --run <name> --headless` runs
+  the VM with only the serial console, in the terminal.
+- Its disk is `/dev/vda`, with installer ISOs read-only after it, plus an entropy source.
 - With networking on, the guest gets a virtio network card on a private NAT, like the QEMU
   engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
   that comes with Ferro's QEMU.
-- The VM opens in a window with a display, keyboard and mouse. The guest's resolution
-  follows the window (one guest pixel per point), and the pointer moves in and out freely,
-  with nothing to capture. Linux needs its `virtio-gpu` and `virtio_input` drivers, which
-  distribution kernels have. `--headless` runs it with only the serial console.
 - Shared folders work as on the Apple engine: `sudo mount -t virtiofs ferro /mnt` in the
   guest shows each one as a subfolder, read-only ones included.
 - With **Sound** on, the guest gets a virtio sound card that plays through the Mac's
@@ -284,13 +287,13 @@ separate engine, so the Apple and QEMU engines work as before.
 - With **Clipboard** on, text copied on the Mac can be pasted in the guest and the other way
   round, through `spice-vdagent` in the guest, as on the Apple engine.
 - On macOS 15 and later the guest gets Hypervisor.framework's own interrupt controller,
-  which makes interrupt-heavy work (disk and network I/O) much faster. `FERRO_VMM_GIC=emulated`
-  goes back to the VMM's own.
-- **Nested virtualization** (on M3 and newer Macs) is wired up but not yet tested.
+  which makes interrupt-heavy work (disk and network I/O) much faster.
+  `FERRO_VMM_GIC=emulated` goes back to the VMM's own.
 - **Suspend** saves the VM to disk and starting it again resumes it, as on the other
   engines; snapshots of a suspended VM keep its session. Network connections don't
-  survive a suspend, but the guest keeps its address. See the
-  [milestones](crates/vmm/docs/MILESTONES.md) for when they arrive.
+  survive a suspend, but the guest keeps its address.
+- **Nested virtualization** (M3 or newer Macs, macOS 15) is new and hasn't been tested on
+  such a Mac yet.
 - `FERRO_VMM_LOG=debug` makes the VM's run log say more about what the VMM is doing.
 
 ### Snapshots

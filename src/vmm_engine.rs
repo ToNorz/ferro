@@ -328,37 +328,35 @@ fn boot_order(installer: bool, system_virtio: bool, installer_usb: bool) -> Vec<
 }
 
 /// Whether installer ISOs are USB DVD drives rather than virtio disks: for Windows, which
-/// has no virtio drivers, or for any guest with `FERRO_VMM_USB_ISO=1`.
+/// has no virtio drivers.
 fn wants_usb_iso(cfg: &VmConfig) -> bool {
-    cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_USB_ISO").is_some_and(|v| v == "1")
+    cfg.os == crate::config::GuestOs::Windows
 }
 
 /// Whether to describe the machine with ACPI tables rather than a device tree: for
-/// Windows, which needs them, or for any guest with `FERRO_VMM_ACPI=1` (to try Linux on
-/// ACPI).
+/// Windows, which needs them.
 fn wants_acpi(cfg: &VmConfig) -> bool {
-    cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_ACPI").is_some_and(|v| v == "1")
+    cfg.os == crate::config::GuestOs::Windows
 }
 
 /// Whether the guest gets Hypervisor.framework's own GIC rather than the VMM's: whenever the
 /// Mac has it (macOS 15), since interrupts then never leave the kernel, which makes them
-/// several times faster. `FERRO_VMM_GIC=emulated` picks the VMM's, and `hv` insists on the
-/// framework's. Nested virtualization always gets the framework's.
+/// several times faster. `FERRO_VMM_GIC=emulated` falls back to the VMM's, should the
+/// framework's ever misbehave. Nested virtualization always gets the framework's.
 fn wants_kernel_gic() -> bool {
-    match std::env::var("FERRO_VMM_GIC").as_deref() {
-        Ok("emulated") => false,
-        Ok("hv") => true,
-        #[cfg(target_arch = "aarch64")]
-        _ => ferro_vmm::hypervisor::hvf::Hvf::gic_supported(),
-        #[cfg(not(target_arch = "aarch64"))]
-        _ => false,
+    if std::env::var_os("FERRO_VMM_GIC").is_some_and(|v| v == "emulated") {
+        return false;
     }
+    #[cfg(target_arch = "aarch64")]
+    return ferro_vmm::hypervisor::hvf::Hvf::gic_supported();
+    #[cfg(not(target_arch = "aarch64"))]
+    false
 }
 
 /// Whether the system disk is an NVMe drive rather than virtio: for Windows, which has
-/// NVMe drivers built in, or for any guest with `FERRO_VMM_NVME=1`.
+/// NVMe drivers built in.
 fn wants_nvme(cfg: &VmConfig) -> bool {
-    cfg.os == crate::config::GuestOs::Windows || std::env::var_os("FERRO_VMM_NVME").is_some_and(|v| v == "1")
+    cfg.os == crate::config::GuestOs::Windows
 }
 
 /// Where the Ferro engine keeps the firmware's variables, in the VM's bundle. Separate from

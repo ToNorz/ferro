@@ -4,9 +4,6 @@
 //! change count means something was copied on the Mac, and its text is offered to the guest.
 //! Text the guest copied goes onto the pasteboard, and the change count that makes is
 //! remembered so it isn't offered straight back.
-//!
-//! `FERRO_PASTEBOARD=<name>` uses a pasteboard of that name instead of the general one,
-//! so tests can exercise the clipboard without touching the user's.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,11 +28,7 @@ struct PasteboardSync {
 
 impl PasteboardSync {
     fn new(clipboard: Arc<Clipboard>) -> PasteboardSync {
-        let pasteboard = match std::env::var("FERRO_PASTEBOARD") {
-            Ok(name) if !name.is_empty() => NSPasteboard::pasteboardWithName(&ns_str(&name)),
-            _ => NSPasteboard::generalPasteboard(),
-        };
-        PasteboardSync { clipboard, pasteboard, seen: None }
+        PasteboardSync { clipboard, pasteboard: NSPasteboard::generalPasteboard(), seen: None }
     }
 
     fn poll(&mut self) {

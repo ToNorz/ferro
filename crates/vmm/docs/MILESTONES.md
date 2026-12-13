@@ -169,8 +169,7 @@ Done in stages, each tested before the next:
   build a DSDT (CPUs, the PL011, every virtio-mmio slot as `LNRO0005`, the PCIe host
   bridge with `_PRT` and `_OSC`), FADT (hardware-reduced, PSCI over HVC), MADT (GICv3),
   GTDT, SPCR and MCFG, handed to EDK2 through `fw_cfg` with QEMU's table-loader script.
-  `FirmwareSpec::acpi` turns them on; the Ferro engine does for Windows guests, or any guest
-  with `FERRO_VMM_ACPI=1`. Tested by booting the installed Alpine with ACPI and no device
+  `FirmwareSpec::acpi` turns them on; the Ferro engine does for Windows guests. Tested by booting the installed Alpine with ACPI and no device
   tree.
 - **9b, PCI devices and NVMe ✅**: `devices::pci` routes ECAM to each device's type 0
   configuration header (IDs, class, command, BARs sized and placed by the firmware or
@@ -179,8 +178,8 @@ Done in stages, each tested before the next:
   NVMe 1.4 controller: admin and I/O queue pairs, PRP lists, Identify, queue
   creation, Read, Write and Flush, phase-tagged completions and INTx. `VmSpec::nvme`
   adds NVMe disks, and `FirmwareSpec::boot_order` can name them (EDK2's
-  `pci8086,5845` boot path). The Ferro engine puts the system disk on NVMe for Windows,
-  or with `FERRO_VMM_NVME=1`. Tested with EDK2 (boots the installed Alpine's GRUB from
+  `pci8086,5845` boot path). The Ferro engine puts the system disk on NVMe for Windows.
+  Tested with EDK2 (boots the installed Alpine's GRUB from
   NVMe) and Linux's own NVMe driver (mount, 64 MiB written and read back, interrupts).
 - **9c, USB: keyboard and tablet ✅**: `devices::xhci` is an XHCI controller on PCIe with
   USB 2.0 ports: command, transfer and event rings, device and endpoint contexts (enable
@@ -197,7 +196,7 @@ Done in stages, each tested before the next:
   capacity, reads served from the image as the host takes them, TOC, configuration and
   event status, sense). `VmSpec::usb_storage` attaches ISOs that way, and
   `BootDevice::UsbDvd` boots them (EDK2's `usb@…/storage@…` path). The Ferro engine does
-  for Windows guests, or with `FERRO_VMM_USB_ISO=1`. Tested: EDK2 boots the Alpine ISO
+  for Windows guests. Tested: EDK2 boots the Alpine ISO
   from it, and Linux finds it as `/dev/sr0` and runs the live system from it.
 - 9d, Windows: interrupt delivery as Windows wants it (MSI, likely through a GIC ITS), and
   whatever the installer turns up. TPM 2.0 and Secure Boot last: Ferro's setup disk
@@ -247,8 +246,7 @@ Done in stages, like M9:
   request on one queue is answered on another). `VmSpec::clipboard` adds the console; the
   Ferro engine does when the VM's **Clipboard** setting is on, and keeps the clipboard in
   step with the Mac's pasteboard by polling it four times a second (on the window's run
-  loop, or a thread of its own when headless; `FERRO_PASTEBOARD` names another pasteboard,
-  for tests). Suspend saves the agent's protocol state, so the clipboard works straight
+  loop, or a thread of its own when headless). Suspend saves the agent's protocol state, so the clipboard works straight
   after resuming.
   Tested on the installed Alpine with Xvfb, `spice-vdagentd`, `spice-vdagent` and `xclip`:
   the guest pastes what the Mac had at boot and what it copies later, the Mac gets what
@@ -266,7 +264,7 @@ Done in stages, like M9:
     (found the hard way: about one firmware boot in three hung, with vCPU 0's timer
     interrupt enabled on vCPU 1's redistributor). Suspend saves the GIC's state and each
     vCPU's ICC registers (the state file format is now version 2). The Ferro engine uses
-    it whenever the Mac has it (`FERRO_VMM_GIC=emulated` or `hv` to choose).
+    it whenever the Mac has it (`FERRO_VMM_GIC=emulated` falls back to the VMM's).
     Tested on an M2 with the installed Alpine: firmware boots (15 in a row), with the
     device tree and with ACPI, 2 and 4 vCPUs (timer and IPIs on each), disk, network and
     sound interrupts, and suspend and resume. 4 KiB direct disk reads are 3 to 4 times
