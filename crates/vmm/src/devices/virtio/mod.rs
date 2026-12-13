@@ -126,7 +126,13 @@ pub(crate) struct WorkGate {
 struct GateState {
     open: bool,
     deferred: Vec<(Weak<Mutex<MmioTransport>>, Work)>,
+    /// Other device work held back, such as the USB controller looking at new input.
+    jobs: Vec<GateJob>,
 }
+
+/// Device work that isn't a virtio queue's, run through a [`WorkGate`] with
+/// [`WorkGate::run_job`].
+pub(crate) type GateJob = Arc<dyn Fn() + Send + Sync>;
 
 impl WorkGate {
     fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
@@ -141,6 +147,20 @@ impl WorkGate {
             if let Some(t) = transport.upgrade() {
                 work.run(&t);
             }
+        }
+        for job in std::mem::take(&mut s.jobs) {
+            job();
+        }
+    }
+
+    /// Run `job` now, or when the gate opens (once, however often it was asked for). The
+    /// gate's lock is held while it runs, as for queue work.
+    pub(crate) fn run_job(&self, job: &GateJob) {
+        let mut s = self.lock();
+        if s.open {
+            job();
+        } else if !s.jobs.iter().any(|j| Arc::ptr_eq(j, job)) {
+            s.jobs.push(job.clone());
         }
     }
 

@@ -32,7 +32,7 @@ use crate::devices::virtio::input::{self, Input, InputEvent, InputEvents, Kind a
 use crate::devices::virtio::net::{Net, NetRx};
 use crate::devices::virtio::rng::Rng;
 use crate::devices::virtio::sound::Sound;
-use crate::devices::virtio::{DeviceWaker, MmioTransport, VirtioDevice, WorkGate};
+use crate::devices::virtio::{DeviceWaker, GateJob, MmioTransport, VirtioDevice, WorkGate};
 use crate::devices::xhci::{SharedXhci, Xhci};
 use crate::display::MouseButton;
 use crate::hypervisor::{Hypervisor, KernelGic, Kick};
@@ -565,6 +565,8 @@ impl<H: Hypervisor> Vm<H> {
             let irq = irq(pci::intx_spi(pci.next_slot()));
             pci.add(Box::new(nvme), irq);
         }
+        // Holds back device work from other threads while the VM isn't running.
+        let gate = Arc::new(WorkGate::default());
         let mut usb_hid = None;
         if has_xhci {
             let (kbd, tablet) = (HidInput::default(), HidInput::default());
@@ -578,15 +580,18 @@ impl<H: Hypervisor> Vm<H> {
                 devices.push(Box::new(UsbCdrom::open(iso)?));
             }
             let xhci = Arc::new(Mutex::new(Xhci::new(devices, memory.clone())));
+            // New input: retry the transfers that were waiting for it, through the gate, so
+            // nothing changes while the VM is paused or being saved. Weak, so the window's
+            // handle doesn't keep the controller alive.
+            let weak = Arc::downgrade(&xhci);
+            let poll: GateJob = Arc::new(move || {
+                if let Some(x) = weak.upgrade() {
+                    x.lock().expect("xhci lock poisoned").poll();
+                }
+            });
             for input in [&kbd, &tablet] {
-                // New input: retry the transfers that were waiting for it. Weak, so the
-                // window's handle doesn't keep the controller alive.
-                let weak = Arc::downgrade(&xhci);
-                *input.wake.lock().expect("HID wake lock poisoned") = Some(Box::new(move || {
-                    if let Some(x) = weak.upgrade() {
-                        x.lock().expect("xhci lock poisoned").poll();
-                    }
-                }));
+                let (gate, poll) = (gate.clone(), poll.clone());
+                *input.wake.lock().expect("HID wake lock poisoned") = Some(Box::new(move || gate.run_job(&poll)));
             }
             let mut pci = pci.lock().expect("PCI lock poisoned");
             let irq = irq(pci::intx_spi(pci.next_slot()));
@@ -638,7 +643,6 @@ impl<H: Hypervisor> Vm<H> {
             virtio.push((Box::new(console), Some(waker)));
         }
         let virtio_slots = virtio.len();
-        let gate = Arc::new(WorkGate::default());
         for (slot, (device, waker)) in virtio.into_iter().enumerate() {
             let irq = irq(spi::VIRTIO_MMIO_BASE + slot as u32);
             let transport = Arc::new(Mutex::new(MmioTransport::new(device, memory.clone(), irq)));

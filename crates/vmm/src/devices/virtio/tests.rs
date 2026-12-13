@@ -383,4 +383,19 @@ fn wakers_wait_for_the_gate() {
     assert_eq!(d.used().len(), 1);
     waker.process_queue(0);
     assert!(d.used().is_empty(), "nothing new, and an open gate runs work straight away");
+
+    // Other device work waits the same way, and runs once however often it was asked for.
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = runs.clone();
+    let job: GateJob = Arc::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    gate.close();
+    gate.run_job(&job);
+    gate.run_job(&job);
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "held back while paused");
+    gate.open();
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    gate.run_job(&job);
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2, "run straight away while open");
 }
