@@ -8,6 +8,21 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-13
+
+### Fixed
+
+- **Ferro-engine VMs give memory back to macOS.** A Ferro-engine VM used to keep every bit
+  of memory its guest had ever touched until it shut down, so installing Linux (which reads
+  and writes gigabytes through the disk cache) left the VM holding all of its memory. VMs
+  now have a memory balloon: memory the guest frees goes back to macOS within seconds, and
+  when macOS runs short the guest gives up more, a step at a time, as Apple-engine VMs do.
+- **Ferro-engine disk images shrink when the guest frees space.** The disk now accepts
+  discard (TRIM), so files deleted in the guest stop taking space on the Mac after
+  `sudo fstrim -av`, or the guest's weekly `fstrim.timer`.
+
+VMs suspended with 0.5.0 resume as before, and get both once they restart.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
@@ -212,7 +227,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/tonorz/ferro/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/tonorz/ferro/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tonorz/ferro/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonorz/ferro/compare/v0.2.1...v0.3.0
