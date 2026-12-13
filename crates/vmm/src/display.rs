@@ -47,6 +47,8 @@ struct ScreenState {
     /// Whether the guest's virtio-gpu is showing something; until then the firmware's
     /// framebuffer may be.
     gpu_active: std::sync::atomic::AtomicBool,
+    /// Whether the guest has shown nothing of its own yet (see [`Screen::splash`]).
+    splash: std::sync::atomic::AtomicBool,
 }
 
 /// The guest's screen. Cheap to clone; every clone is the same screen.
@@ -65,6 +67,7 @@ impl Screen {
                 preferred: Mutex::new(clamp_size(width, height)),
                 waker: DeviceWaker::default(),
                 gpu_active: std::sync::atomic::AtomicBool::new(false),
+                splash: std::sync::atomic::AtomicBool::new(true),
             }),
         }
     }
@@ -116,6 +119,18 @@ impl Screen {
         self.state.gpu_active.store(active, Ordering::Release);
     }
 
+    /// Whether the guest has shown nothing of its own yet in this boot: the screen is black,
+    /// or shows only the firmware's logo (and its boot progress). A window can show its own
+    /// splash meanwhile. It turns off for good once a boot menu, the OS's own splash or any
+    /// text appears, and stays off after a VM is resumed.
+    pub fn splash(&self) -> bool {
+        self.state.splash.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_splash(&self, on: bool) {
+        self.state.splash.store(on, Ordering::Release);
+    }
+
     pub(crate) fn waker(&self) -> &DeviceWaker {
         &self.state.waker
     }
@@ -130,6 +145,11 @@ impl std::fmt::Debug for Screen {
 
 fn clamp_size(width: u32, height: u32) -> (u32, u32) {
     (width.clamp(MIN_SIZE.0, MAX_SIZE.0), height.clamp(MIN_SIZE.1, MAX_SIZE.1))
+}
+
+/// Whether an XRGB pixel (B, G, R, X) is more than near-black.
+pub(crate) fn lit(pixel: &[u8]) -> bool {
+    pixel[..3].iter().any(|&c| c > 24)
 }
 
 /// A mouse button, for [`crate::VmHandle::mouse_button`].

@@ -49,6 +49,45 @@ impl Config {
 #[derive(Default)]
 pub struct Ramfb {
     config: Mutex<Option<Config>>,
+    /// The firmware's logo, as it first drew it, while the screen still shows it.
+    logo: Mutex<Option<Logo>>,
+}
+
+/// Where the firmware's logo is and what it looks like: a small, centred picture, drawn
+/// first. While it's still there (with only boot progress below it), the guest has shown
+/// nothing of its own.
+struct Logo {
+    width: u32,
+    height: u32,
+    /// Its bounds: left, top, right, bottom (exclusive).
+    rect: (usize, usize, usize, usize),
+    pixels: Vec<u8>,
+}
+
+/// The bottom fifth of the screen is left out of the logo area: firmware shows boot
+/// progress there.
+fn logo_area_height(height: u32) -> usize {
+    height as usize * 4 / 5
+}
+
+/// The bounds of the lit pixels in the top `rows` rows of a `width`-pixel-wide frame.
+fn lit_bounds(pixels: &[u8], width: u32, rows: usize) -> Option<(usize, usize, usize, usize)> {
+    let row_len = width as usize * 4;
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for (y, row) in pixels.chunks_exact(row_len).take(rows).enumerate() {
+        for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+            if crate::display::lit(px) {
+                let b = bounds.get_or_insert((x, y, x + 1, y + 1));
+                *b = (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1));
+            }
+        }
+    }
+    bounds
+}
+
+fn region(pixels: &[u8], width: u32, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> Vec<u8> {
+    let row_len = width as usize * 4;
+    (y0..y1).flat_map(|y| pixels[y * row_len + x0 * 4..y * row_len + x1 * 4].iter().copied()).collect()
 }
 
 impl Ramfb {
@@ -59,6 +98,26 @@ impl Ramfb {
             log::debug!("ramfb: {}x{} at {:#x}", c.width, c.height, c.addr);
         }
         *self.config.lock().expect("ramfb lock poisoned") = config;
+    }
+
+    /// Whether `pixels` still show the firmware's logo (or nothing at all). The first small
+    /// drawing is taken to be the logo; text the firmware prints around it ("loading the boot
+    /// option") doesn't count, but once the logo's area changes (a boot menu clears the
+    /// screen), or the first drawing is something big, it's the guest's own picture.
+    fn only_logo(&self, pixels: &[u8], width: u32, height: u32) -> bool {
+        let rows = logo_area_height(height);
+        let mut logo = self.logo.lock().expect("ramfb lock poisoned");
+        match &*logo {
+            None => {
+                let Some(rect) = lit_bounds(pixels, width, rows) else { return true };
+                if rect.2 - rect.0 > width as usize / 2 || rect.3 - rect.1 > rows / 2 {
+                    return false;
+                }
+                *logo = Some(Logo { width, height, rect, pixels: region(pixels, width, rect) });
+                true
+            }
+            Some(l) => (l.width, l.height) == (width, height) && region(pixels, width, l.rect) == l.pixels,
+        }
     }
 
     /// Copy the framebuffer onto `screen`, unless the guest's GPU has taken it over or the
@@ -78,6 +137,9 @@ impl Ramfb {
         let mut frame = screen.frame();
         if (frame.width, frame.height) == (c.width, c.height) && frame.pixels == pixels {
             return;
+        }
+        if screen.splash() && !self.only_logo(&pixels, c.width, c.height) {
+            screen.set_splash(false);
         }
         frame.width = c.width;
         frame.height = c.height;
@@ -135,5 +197,51 @@ mod tests {
         assert!(fb.config.lock().unwrap().is_none());
         fb.configure(&config(RAM_BASE, 2, 2, 4, XRGB8888));
         assert!(fb.config.lock().unwrap().is_none(), "stride too small");
+    }
+
+    /// A 100x50 XRGB frame, black but for the given lit rectangles.
+    fn picture(rects: &[(usize, usize, usize, usize)], shade: u8) -> Vec<u8> {
+        let mut p = vec![0u8; 100 * 50 * 4];
+        for &(x0, y0, x1, y1) in rects {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    p[(y * 100 + x) * 4..(y * 100 + x) * 4 + 3].fill(shade);
+                }
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn tells_the_firmware_logo_from_the_guests_own_pictures() {
+        let fb = Ramfb::default();
+        assert!(fb.only_logo(&picture(&[], 0), 100, 50), "black");
+        let logo = (40, 15, 60, 25);
+        assert!(fb.only_logo(&picture(&[logo], 200), 100, 50), "the first small picture is the logo");
+        assert!(fb.only_logo(&picture(&[logo, (10, 45, 90, 48)], 200), 100, 50), "boot progress below it");
+        assert!(fb.only_logo(&picture(&[logo, (2, 2, 30, 4)], 200), 100, 50), "firmware text beside it");
+        assert!(!fb.only_logo(&picture(&[logo], 100), 100, 50), "the logo area changed");
+        assert!(!fb.only_logo(&picture(&[], 0), 100, 60), "another resolution");
+
+        let fb = Ramfb::default();
+        assert!(!fb.only_logo(&picture(&[(5, 5, 95, 35)], 200), 100, 50), "a boot menu first: no logo");
+    }
+
+    #[test]
+    fn the_splash_ends_when_the_guest_shows_its_own_picture() {
+        let mem = GuestMemory::new(RAM_BASE, 1 << 20).unwrap();
+        let screen = Screen::new(640, 480);
+        let fb = Ramfb::default();
+        let addr = RAM_BASE + 0x1000;
+        fb.configure(&config(addr, 100, 50, 400, XRGB8888));
+        mem.write(addr, &picture(&[(40, 15, 60, 25)], 200)).unwrap();
+        fb.refresh(&mem, &screen);
+        assert!(screen.splash(), "the firmware's logo");
+        mem.write(addr, &picture(&[(5, 5, 95, 35)], 120)).unwrap();
+        fb.refresh(&mem, &screen);
+        assert!(!screen.splash(), "a boot menu");
+        mem.write(addr, &picture(&[], 0)).unwrap();
+        fb.refresh(&mem, &screen);
+        assert!(!screen.splash(), "and it doesn't come back");
     }
 }

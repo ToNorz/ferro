@@ -23,6 +23,9 @@ out under **Changed**.
   Hypervisor.framework's own interrupt controller, so disk and network interrupts no longer
   leave the kernel (small disk reads are 3 to 4 times faster). Saved states from earlier
   builds of the Ferro engine can't be resumed; start those VMs afresh.
+- **Boot screens on the Ferro engine.** VMs in a window start with a glowing Ferro logo
+  instead of the firmware's TianoCore one, until the boot menu or the OS appears, and
+  distributions now show their own boot logo (Kali's, for one) rather than boot messages.
 - **Clipboard sharing on the Ferro engine.** With **Clipboard** on, text copied on the Mac
   can be pasted in a Linux guest running `spice-vdagent`, and the other way round, as on
   the Apple engine.

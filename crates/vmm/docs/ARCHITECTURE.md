@@ -210,6 +210,14 @@ virtio-input as a keyboard and as a tablet.
 - The host's window polls the generation and draws the frame. To resize, it calls
   `Screen::set_size`; the GPU sets `VIRTIO_GPU_EVENT_DISPLAY` and the transport raises a
   config change interrupt, and the guest reads the display info again.
+- `Screen::splash` says whether the guest has shown nothing of its own yet in this boot,
+  for the host's window to show its own splash meanwhile: from power-on, while the screen
+  is black or the firmware's framebuffer still shows its logo (the first small, centred
+  thing it draws; text it prints around it doesn't count), until that area changes (a boot
+  menu) or the guest's virtio-gpu shows something lit. It's off for a resumed VM.
+- With a screen, the serial port isn't the default console (no `/chosen/stdout-path`, no
+  SPCR), so Linux makes the screen its console and a distribution's boot splash
+  (Plymouth) shows, as on a PC. Without one, the serial port is.
 - The input devices (`input.rs`) describe themselves in evdev terms through their config
   space. `VmHandle::key` and friends queue events, each group ending in `SYN_REPORT`, and
   wake the event queue; events wait while the guest has no buffers posted. The tablet

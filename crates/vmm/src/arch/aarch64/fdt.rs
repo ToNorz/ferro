@@ -49,6 +49,10 @@ pub struct MachineDescription<'a> {
     pub virtio_slots: usize,
     /// Whether the machine has flash (for firmware boot).
     pub flash: bool,
+    /// Whether the serial port is the default console (`/chosen/stdout-path`). Leave it out
+    /// for VMs with a screen: Linux then makes the screen its console, which a desktop
+    /// distribution's boot splash (Plymouth) needs, rather than showing boot messages.
+    pub serial_console: bool,
     /// Whether the vCPUs have EL2 (nested virtualization): PSCI is then called with SMC
     /// (a guest at EL2 can't make an HVC to the VMM: it would go to its own vectors), and
     /// the GIC lists its maintenance interrupt.
@@ -103,7 +107,9 @@ fn chosen(fdt: &mut FdtWriter, m: &MachineDescription) -> Result<()> {
     if !m.cmdline.is_empty() {
         fdt.property_string("bootargs", m.cmdline)?;
     }
-    fdt.property_string("stdout-path", &uart_path())?;
+    if m.serial_console {
+        fdt.property_string("stdout-path", &uart_path())?;
+    }
     if let Some((start, end)) = m.initrd {
         fdt.property_u64("linux,initrd-start", start)?;
         fdt.property_u64("linux,initrd-end", end)?;
@@ -371,6 +377,7 @@ pub(crate) mod tests {
             rng_seed: [7; 32],
             virtio_slots: 2,
             flash: false,
+            serial_console: true,
             nested: false,
         }
     }
@@ -432,5 +439,13 @@ pub(crate) mod tests {
         let tree = parse(&build(&m).unwrap());
         assert_eq!(tree["/psci"]["method"], b"smc\0");
         assert_eq!(cells(&tree["/intc@8000000"]["interrupts"]), [1, 9, 4], "PPI 9 (ID 25), level high");
+    }
+
+    #[test]
+    fn screens_are_the_console_when_the_vm_has_one() {
+        let mut m = sample();
+        m.serial_console = false;
+        let tree = parse(&build(&m).unwrap());
+        assert!(!tree["/chosen"].contains_key("stdout-path"));
     }
 }

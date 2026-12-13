@@ -404,7 +404,12 @@ impl<H: Hypervisor> Vm<H> {
         }
         // The rest of the machine's state is read into the VM once it's built.
         let gic_and_devices = &machine[machine.len() - r.remaining()..];
+        let screen = spec.display.clone();
         let vm = Vm::new(hv, spec)?;
+        // Resumed, the guest's screen is back as it was: no splash.
+        if let Some(screen) = screen {
+            screen.set_splash(false);
+        }
         let m = &vm.machine;
         for (slot, (power, restore)) in m.cpus.iter().zip(powers) {
             *slot.power() = power;

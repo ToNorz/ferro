@@ -8,6 +8,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use block2::RcBlock;
@@ -31,6 +32,7 @@ use objc2_foundation::{
 };
 
 use super::keymap;
+use super::splash::Splash;
 use super::{Control, status};
 use crate::fullscreen;
 use crate::util::ns_str;
@@ -323,6 +325,8 @@ pub struct ControllerIvars {
     view: OnceCell<Retained<GuestView>>,
     /// "Press ⌃⌘F to exit full screen", shown briefly on entering full screen.
     hint: OnceCell<Retained<NSBox>>,
+    /// The Ferro splash, over the guest's screen until it shows something of its own.
+    splash: OnceCell<Rc<Splash>>,
 }
 
 define_class!(
@@ -450,6 +454,7 @@ impl Controller {
             window: OnceCell::new(),
             view: OnceCell::new(),
             hint: OnceCell::new(),
+            splash: OnceCell::new(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -489,6 +494,9 @@ impl Controller {
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         container.addSubview(&view);
+        let splash = Rc::new(Splash::new(mtm, container.bounds()));
+        container.addSubview(splash.view());
+        ivars.splash.set(splash).ok();
         let hint = fullscreen::hint(mtm);
         container.addSubview(&hint);
         ivars.hint.set(hint).ok();
@@ -510,6 +518,9 @@ impl Controller {
 
     /// Ask the guest for the window's size in points.
     fn fit_guest_display(&self) {
+        if let Some(splash) = self.ivars().splash.get() {
+            splash.layout();
+        }
         let Some(view) = self.ivars().view.get() else { return };
         let size = view.bounds().size;
         if size.width >= 1.0 && size.height >= 1.0 {
@@ -519,7 +530,14 @@ impl Controller {
 
     fn start_refresh(&self) {
         let Some(view) = self.ivars().view.get().cloned() else { return };
-        let block = RcBlock::new(move |_timer| view.refresh());
+        let splash = self.ivars().splash.get().cloned();
+        let screen = self.ivars().screen.clone();
+        let block = RcBlock::new(move |_timer| {
+            view.refresh();
+            if let Some(splash) = &splash {
+                splash.update(screen.splash());
+            }
+        });
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(FRAME_INTERVAL, true, &block) };
     }
 

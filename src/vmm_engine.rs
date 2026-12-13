@@ -15,6 +15,7 @@
 
 mod keymap;
 mod pasteboard;
+mod splash;
 mod window;
 
 use std::fs::{self, File};

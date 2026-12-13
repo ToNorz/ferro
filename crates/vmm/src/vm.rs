@@ -509,6 +509,7 @@ impl<H: Hypervisor> Vm<H> {
                         cpus: spec.cpus,
                         virtio_slots: spec.virtio_count(),
                         nested: spec.nested,
+                        serial_console: spec.display.is_none(),
                     });
                     files.push(fw_cfg::File::read_only(acpi::TABLES_FILE, tables.tables));
                     files.push(fw_cfg::File::read_only(acpi::RSDP_FILE, tables.rsdp));
@@ -623,6 +624,8 @@ impl<H: Hypervisor> Vm<H> {
         let (mut keyboard, mut tablet) = (None, None);
         if let Some(screen) = &spec.display {
             virtio.push((Box::new(Gpu::new(screen.clone())), Some(screen.waker().clone())));
+            // A fresh boot: the guest hasn't shown anything yet.
+            screen.set_splash(true);
         }
         if spec.display.is_some() && !spec.usb_input {
             for (kind, slot) in [(InputKind::Keyboard, &mut keyboard), (InputKind::Tablet, &mut tablet)] {
@@ -663,6 +666,7 @@ impl<H: Hypervisor> Vm<H> {
             rng_seed,
             virtio_slots,
             nested: spec.nested,
+            serial_console: spec.display.is_none(),
         })?;
         memory.write(boot.dtb, &dtb)?;
 

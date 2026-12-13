@@ -33,6 +33,9 @@ pub struct Machine {
     /// Whether the vCPUs have EL2 (nested virtualization): PSCI is then called with SMC,
     /// and each GICC entry names the GIC's maintenance interrupt.
     pub nested: bool,
+    /// Whether to describe the serial port as the console (SPCR), which Linux then uses by
+    /// default. Left out for VMs with a screen, which is their console instead.
+    pub serial_console: bool,
 }
 
 /// The three `fw_cfg` files: tables, RSDP, and the loader script.
@@ -333,7 +336,10 @@ pub fn build(m: &Machine) -> Files {
     let dsdt_at = place(&mut tables, dsdt(m));
     let fadt_at = place(&mut tables, fadt(dsdt_at as u64, m.nested));
     loader.add_pointer(TABLES_FILE, TABLES_FILE, fadt_at + 140, 8);
-    let others = [madt(m), gtdt(), spcr(), mcfg()];
+    let mut others = vec![madt(m), gtdt(), mcfg()];
+    if m.serial_console {
+        others.push(spcr());
+    }
     let mut entries = vec![fadt_at];
     for t in others {
         entries.push(place(&mut tables, t));
@@ -393,7 +399,7 @@ mod tests {
 
     #[test]
     fn builds_linked_tables() {
-        let f = build(&Machine { cpus: 4, virtio_slots: 3, nested: false });
+        let f = build(&Machine { cpus: 4, virtio_slots: 3, nested: false, serial_console: true });
         let (dsdt_at, dsdt) = table(&f.tables, b"DSDT");
         let (_, fadt) = table(&f.tables, b"FACP");
         assert_eq!(fadt.len(), 276);
@@ -416,8 +422,10 @@ mod tests {
 
     #[test]
     fn nested_machines_call_psci_with_smc_and_name_the_maintenance_interrupt() {
-        let plain = build(&Machine { cpus: 2, virtio_slots: 0, nested: false });
-        let nested = build(&Machine { cpus: 2, virtio_slots: 0, nested: true });
+        let plain = build(&Machine { cpus: 2, virtio_slots: 0, nested: false, serial_console: true });
+        let nested = build(&Machine { cpus: 2, virtio_slots: 0, nested: true, serial_console: true });
+        let screen = build(&Machine { cpus: 2, virtio_slots: 0, nested: false, serial_console: false });
+        assert!(screen.tables.windows(4).all(|w| w != b"SPCR"), "no serial console with a screen");
         let flags = |f: &Files| u16::from_le_bytes(table(&f.tables, b"FACP").1[129..131].try_into().unwrap());
         assert_eq!(flags(&plain), 0b11, "PSCI by HVC");
         assert_eq!(flags(&nested), 0b01, "PSCI by SMC");

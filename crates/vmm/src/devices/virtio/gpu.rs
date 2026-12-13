@@ -312,6 +312,10 @@ impl Gpu {
                     d.copy_from_slice(&[s[b], s[g], s[r], 0xff]);
                 }
             }
+            // The guest's first picture of its own ends the host's splash.
+            if self.screen.splash() && dst.as_chunks::<4>().0.iter().any(|px| crate::display::lit(px)) {
+                self.screen.set_splash(false);
+            }
         }
         drop(frame);
         self.screen.changed();
@@ -609,8 +613,10 @@ mod tests {
         transfer.extend_from_slice(&words(&[7, 0]));
         assert_eq!(send(&mut gpu, &mut d, cmd::TRANSFER_TO_HOST_2D, &transfer, 24).0, cmd::OK_NODATA);
         let g = screen.generation();
+        assert!(screen.splash(), "nothing of the guest's own yet");
         assert_eq!(send(&mut gpu, &mut d, cmd::SET_SCANOUT, &words(&[0, 0, 4, 2, 0, 7]), 24).0, cmd::OK_NODATA);
         assert!(screen.generation() > g);
+        assert!(!screen.splash(), "the guest's first lit picture ends the splash");
         screen.with_frame(|f| {
             assert_eq!((f.width, f.height), (4, 2));
             assert_eq!(&f.pixels[..16], &row0[..]);
