@@ -18,8 +18,9 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSResponder,
-    NSScreen, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplicationPresentationOptions, NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType,
+    NSBox, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSResponder, NSScreen, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFData;
 use objc2_core_graphics::{
@@ -31,6 +32,7 @@ use objc2_foundation::{
 
 use super::keymap;
 use super::{Control, status};
+use crate::fullscreen;
 use crate::util::ns_str;
 
 /// How often the view checks for a new frame.
@@ -319,6 +321,8 @@ pub struct ControllerIvars {
     control: Arc<Control>,
     window: OnceCell<Retained<NSWindow>>,
     view: OnceCell<Retained<GuestView>>,
+    /// "Press ⌃⌘F to exit full screen", shown briefly on entering full screen.
+    hint: OnceCell<Retained<NSBox>>,
 }
 
 define_class!(
@@ -346,6 +350,11 @@ define_class!(
             NSApplicationTerminateReply::TerminateCancel
         }
 
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            self.enforce_full_screen_options();
+        }
+
         #[unsafe(method(applicationDidResignActive:))]
         fn did_resign_active(&self, _notification: &NSNotification) {
             if let Some(view) = self.ivars().view.get() {
@@ -371,6 +380,34 @@ define_class!(
         #[unsafe(method(windowDidEndLiveResize:))]
         fn window_did_end_live_resize(&self, _notification: &NSNotification) {
             self.fit_guest_display();
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
+            self.fit_guest_display();
+            self.enforce_full_screen_options();
+            let options = NSApplication::sharedApplication(self.mtm()).presentationOptions();
+            log::debug!("full screen, with presentation options {:#x}", options.0);
+            if let (Some(hint), Some(view)) = (self.ivars().hint.get(), self.ivars().view.get()) {
+                fullscreen::show_hint(hint, &fullscreen::hint_text(false), view.bounds());
+            }
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_full_screen(&self, _notification: &NSNotification) {
+            log::debug!("left full screen");
+            self.fit_guest_display();
+        }
+
+        // Keep the menu bar, title bar and Dock hidden in full screen, rather than sliding
+        // them in whenever the pointer reaches the top, as the guest's pointer often does.
+        #[unsafe(method(window:willUseFullScreenPresentationOptions:))]
+        fn will_use_full_screen_options(
+            &self,
+            _window: &NSWindow,
+            _proposed: NSApplicationPresentationOptions,
+        ) -> NSApplicationPresentationOptions {
+            fullscreen::options(false)
         }
 
         #[unsafe(method(windowDidResignKey:))]
@@ -412,6 +449,7 @@ impl Controller {
             control,
             window: OnceCell::new(),
             view: OnceCell::new(),
+            hint: OnceCell::new(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -442,13 +480,32 @@ impl Controller {
             ferro_vmm::display::MIN_SIZE.1 as f64,
         ));
 
+        // The guest's view fills a plain container, which also holds the full screen hint.
+        let container = NSView::new(mtm);
+        window.setContentView(Some(&container));
         let view = GuestView::new(mtm, ivars.screen.clone(), ivars.control.clone());
-        window.setContentView(Some(&view));
+        view.setFrame(container.bounds());
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        container.addSubview(&view);
+        let hint = fullscreen::hint(mtm);
+        container.addSubview(&hint);
+        ivars.hint.set(hint).ok();
         window.makeFirstResponder(Some(&view));
         window.center();
         window.makeKeyAndOrderFront(None);
         ivars.window.set(window).ok();
         ivars.view.set(view).ok();
+    }
+
+    /// See [`fullscreen::enforce`].
+    fn enforce_full_screen_options(&self) {
+        if let Some(window) = self.ivars().window.get()
+            && let Some(have) = fullscreen::enforce(window, fullscreen::options(false))
+        {
+            log::debug!("full screen options were {:#x}; set them again", have.0);
+        }
     }
 
     /// Ask the guest for the window's size in points.

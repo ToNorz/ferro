@@ -12,6 +12,7 @@
 mod bottle;
 mod bundle;
 mod config;
+mod fullscreen;
 mod gui;
 mod kernel;
 mod machine;

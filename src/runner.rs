@@ -18,18 +18,17 @@ use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSFont, NSMenu,
-    NSMenuItem, NSMenuItemValidation, NSScreen, NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSBackingStoreType, NSBox, NSEvent, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem, NSMenuItemValidation,
+    NSScreen, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     MainThreadMarker, NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSSize, NSTimer,
-    NSUserDefaults,
 };
 use objc2_virtualization::*;
 
 use crate::bundle::Bundle;
 use crate::config::{Engine, GuestOs};
+use crate::fullscreen;
 use crate::machine::{self, BuildOptions, Console};
 use crate::util::{completion_result, ns_error, ns_str};
 
@@ -85,65 +84,6 @@ fn restore_terminal() {
 fn exit(code: i32) -> ! {
     restore_terminal();
     std::process::exit(code)
-}
-
-/// How many fingers swipe between full screen apps on the trackpad, if swiping does that.
-/// It is three by default; macOS moves it to four when three-finger drag takes three.
-fn space_swipe_fingers() -> Option<u32> {
-    /// The trackpad setting's value for "swipe between full screen apps".
-    const SWITCH_SPACES: isize = 2;
-    let suite = ns_str("com.apple.AppleMultitouchTrackpad");
-    let defaults = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&suite))?;
-    let gesture = |key: &str| defaults.integerForKey(&ns_str(key));
-    if gesture("TrackpadThreeFingerHorizSwipeGesture") == SWITCH_SPACES {
-        Some(3)
-    } else if gesture("TrackpadFourFingerHorizSwipeGesture") == SWITCH_SPACES {
-        Some(4)
-    } else {
-        None
-    }
-}
-
-/// How to leave full screen. While system keys are captured the guest gets the keyboard,
-/// so suggest the trackpad swipe, or else the menu bar, which can slide in then.
-fn full_screen_hint_text(capturing_keys: bool) -> String {
-    if !capturing_keys {
-        return "Press ⌃⌘F to exit full screen".into();
-    }
-    match space_swipe_fingers() {
-        Some(fingers) => {
-            let fingers = if fingers == 3 { "three" } else { "four" };
-            format!("Swipe left or right with {fingers} fingers to leave full screen")
-        }
-        None => "Move the pointer to the top of the screen to exit full screen".into(),
-    }
-}
-
-/// A dark rounded label telling the user how to leave full screen; starts hidden.
-fn full_screen_hint(mtm: MainThreadMarker) -> Retained<NSBox> {
-    let label = NSTextField::labelWithString(&ns_str(&full_screen_hint_text(false)), mtm);
-    label.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
-    label.setTextColor(Some(&NSColor::whiteColor()));
-    label.sizeToFit();
-    let hint = NSBox::new(mtm);
-    hint.setBoxType(NSBoxType::Custom);
-    hint.setTitlePosition(NSTitlePosition::NoTitle);
-    // A light edge keeps it visible over dark guest screens.
-    hint.setBorderWidth(1.0);
-    hint.setBorderColor(&NSColor::colorWithWhite_alpha(1.0, 0.35));
-    hint.setCornerRadius(12.0);
-    hint.setFillColor(&NSColor::colorWithWhite_alpha(0.12, 0.88));
-    hint.setContentViewMargins(NSSize::new(20.0, 12.0));
-    hint.setContentView(Some(&label));
-    hint.sizeToFit();
-    hint.setHidden(true);
-    // Stay centred near the top as the window resizes.
-    hint.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewMinXMargin
-            | NSAutoresizingMaskOptions::ViewMaxXMargin
-            | NSAutoresizingMaskOptions::ViewMinYMargin,
-    );
-    hint
 }
 
 const PRESSURE_WARN: i32 = 2;
@@ -363,8 +303,6 @@ pub struct Ivars {
     view: OnceCell<Retained<VZVirtualMachineView>>,
     /// "Press ⌃⌘F to exit full screen", shown briefly on entering full screen.
     hint: OnceCell<Retained<NSBox>>,
-    /// Bumped each time the hint is shown, so an older timer doesn't hide a newer hint.
-    hint_generation: Cell<u32>,
     shutdown_requested: Cell<bool>,
     last_state: Cell<isize>,
     /// Memory-watch ticks in a row where the host could spare more memory for the guest.
@@ -526,7 +464,6 @@ impl Controller {
             window: OnceCell::new(),
             view: OnceCell::new(),
             hint: OnceCell::new(),
-            hint_generation: Cell::new(0),
             shutdown_requested: Cell::new(false),
             last_state: Cell::new(-1),
             calm_ticks: Cell::new(0),
@@ -839,7 +776,7 @@ impl Controller {
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         container.addSubview(&view);
-        let hint = full_screen_hint(mtm);
+        let hint = fullscreen::hint(mtm);
         container.addSubview(&hint);
         ivars.hint.set(hint).ok();
         self.watch_shortcuts();
@@ -881,42 +818,11 @@ impl Controller {
     /// Show how to leave full screen for a few seconds, then fade the hint out.
     fn show_full_screen_hint(&self) {
         let (Some(hint), Some(view)) = (self.ivars().hint.get(), self.ivars().view.get()) else { return };
-        if let Some(label) = hint.contentView().and_then(|v| v.downcast::<NSTextField>().ok()) {
-            label.setStringValue(&ns_str(&full_screen_hint_text(self.capturing_keys())));
-            label.sizeToFit();
-            hint.sizeToFit();
-        }
-        let bounds = view.bounds();
-        let size = hint.frame().size;
-        hint.setFrameOrigin(NSPoint::new(
-            ((bounds.size.width - size.width) / 2.0).round(),
-            bounds.size.height - size.height - 48.0,
-        ));
-        hint.setAlphaValue(1.0);
-        hint.setHidden(false);
-        let generation = self.ivars().hint_generation.get() + 1;
-        self.ivars().hint_generation.set(generation);
-        let after = |secs: f64, action: fn(&NSBox)| {
-            let this = self.retain();
-            let block = RcBlock::new(move |_timer| {
-                if this.ivars().hint_generation.get() == generation
-                    && let Some(hint) = this.ivars().hint.get()
-                {
-                    action(hint);
-                }
-            });
-            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(secs, false, &block) };
-        };
-        after(3.5, |hint| {
-            let animator: Retained<NSView> = unsafe { msg_send![hint, animator] };
-            animator.setAlphaValue(0.0);
-        });
-        // Hidden, it stops catching clicks meant for the guest.
-        after(4.5, |hint| hint.setHidden(true));
+        fullscreen::show_hint(hint, &fullscreen::hint_text(self.capturing_keys()), view.bounds());
     }
 
     fn is_full_screen(&self) -> bool {
-        self.ivars().window.get().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen))
+        self.ivars().window.get().is_some_and(|w| fullscreen::is_full_screen(w))
     }
 
     fn capturing_keys(&self) -> bool {
@@ -940,30 +846,17 @@ impl Controller {
         }
     }
 
-    /// Full screen keeps the menu bar, title bar and Dock hidden the whole time, rather
-    /// than sliding them in at the screen edges. While system keys are captured the menu
-    /// bar can still slide in, so the Machine menu stays reachable with the mouse.
+    /// See [`fullscreen::options`].
     fn wanted_full_screen_options(&self) -> NSApplicationPresentationOptions {
-        let menu_bar = if self.capturing_keys() {
-            NSApplicationPresentationOptions::AutoHideMenuBar
-        } else {
-            NSApplicationPresentationOptions::HideMenuBar
-        };
-        NSApplicationPresentationOptions::FullScreen | NSApplicationPresentationOptions::HideDock | menu_bar
+        fullscreen::options(self.capturing_keys())
     }
 
-    /// macOS sets the full screen options when the window enters full screen; set them
-    /// again whenever the VM becomes active, in case something reset them.
+    /// See [`fullscreen::enforce`].
     fn enforce_full_screen_options(&self) {
-        if !self.is_full_screen() {
-            return;
-        }
-        let app = NSApplication::sharedApplication(self.mtm());
+        let Some(window) = self.ivars().window.get() else { return };
         let want = self.wanted_full_screen_options();
-        let have = app.presentationOptions();
-        if have != want {
+        if let Some(have) = fullscreen::enforce(window, want) {
             status(&format!("full screen options were {:#x}; setting {:#x}", have.0, want.0));
-            app.setPresentationOptions(want);
         }
     }
 
