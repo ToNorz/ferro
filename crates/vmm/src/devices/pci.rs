@@ -14,6 +14,7 @@ use super::bus::MmioDevice;
 use super::irq::IrqLine;
 use super::write_le;
 use crate::layout;
+use crate::snapshot::{self, StateReader, StateWriter};
 
 /// A memory BAR a device asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,12 @@ pub trait PciFunction: Send {
     fn bar_write(&mut self, bar: usize, offset: u64, data: &[u8]);
     /// Told the interrupt line it raises (INTA). Called once, before any access.
     fn attach_irq(&mut self, irq: IrqLine);
+    /// Save the function's own state, for suspend.
+    fn save(&self, _w: &mut StateWriter) {}
+    /// Put back what [`PciFunction::save`] wrote, for a function built the same way.
+    fn restore(&mut self, _r: &mut StateReader) -> crate::Result<()> {
+        Ok(())
+    }
 }
 
 /// Configuration header bits.
@@ -206,6 +213,39 @@ impl EcamHost {
 }
 
 impl MmioDevice for EcamHost {
+    /// The whole bus: each slot's configuration space (where its BARs were put, whether it
+    /// decodes memory and masters the bus) and its function's own state.
+    fn save(&self, w: &mut StateWriter) {
+        let pci = self.0.lock().expect("PCI lock poisoned");
+        w.str("pci");
+        w.u64(pci.slots.len() as u64);
+        for slot in &pci.slots {
+            w.bytes(&slot.config.bytes);
+            let mut f = StateWriter::new();
+            slot.function.save(&mut f);
+            w.bytes(&f.into_bytes());
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> crate::Result<()> {
+        let mut pci = self.0.lock().expect("PCI lock poisoned");
+        r.expect_tag("pci")?;
+        if r.u64()? as usize != pci.slots.len() {
+            return Err(snapshot::bad("the saved VM has different PCI devices"));
+        }
+        for slot in &mut pci.slots {
+            let config = r.bytes()?;
+            if config.len() != slot.config.bytes.len() || config[..4] != slot.config.bytes[..4] {
+                return Err(snapshot::bad("a saved PCI device isn't the one in this slot"));
+            }
+            slot.config.bytes.copy_from_slice(config);
+            let mut f = StateReader::new(r.bytes()?);
+            slot.function.restore(&mut f)?;
+            f.finish("PCI device")?;
+        }
+        Ok(())
+    }
+
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         let (bus, dev, func, reg) = Self::decode(offset);
         let pci = self.0.lock().expect("PCI lock poisoned");
@@ -317,6 +357,19 @@ mod tests {
         // The class register isn't writable.
         ecam.write(0x08, &0u32.to_le_bytes());
         assert_eq!(r32(&mut ecam, 0x08) >> 8, 0x01_08_02);
+
+        // Saved and restored, the BAR stays where it was put, decoding.
+        let mut w = StateWriter::new();
+        ecam.save(&mut w);
+        let bus = Arc::new(Mutex::new(PciBus::default()));
+        let (irq, _) = line(spi_for_test());
+        bus.lock().unwrap().add(Box::new(Dummy { last_write: None }), irq);
+        let mut ecam = EcamHost(bus.clone());
+        ecam.restore(&mut StateReader::new(&w.into_bytes())).unwrap();
+        let mut window = PciMmioWindow(bus);
+        window.read(0x10_0008, &mut b);
+        assert_eq!(u64::from_le_bytes(b), 8, "BAR 0, offset 8, after restoring");
+        assert_eq!(r32(&mut ecam, 0x10), base as u32 | 0b100);
     }
 
     fn spi_for_test() -> u32 {

@@ -71,6 +71,12 @@ pub trait UsbDevice: Send {
     fn transfer_out(&mut self, ep: u8, data: &[u8]) -> Transfer;
     /// The device was reset (port reset, or SET_CONFIGURATION 0).
     fn reset(&mut self) {}
+    /// Save the device's state, for suspend.
+    fn save(&self, _w: &mut crate::snapshot::StateWriter) {}
+    /// Put back what [`UsbDevice::save`] wrote.
+    fn restore(&mut self, _r: &mut crate::snapshot::StateReader) -> crate::Result<()> {
+        Ok(())
+    }
 }
 
 /// Standard requests and descriptor types, named as in the USB and HID specifications.
@@ -417,6 +423,19 @@ impl UsbDevice for Hid {
         self.configuration = 0;
         self.protocol = 1;
         self.input.state.lock().expect("HID lock poisoned").reports.clear();
+    }
+
+    fn save(&self, w: &mut crate::snapshot::StateWriter) {
+        w.u8(self.configuration);
+        w.u8(self.protocol);
+        w.u8(self.idle);
+    }
+
+    fn restore(&mut self, r: &mut crate::snapshot::StateReader) -> crate::Result<()> {
+        self.configuration = r.u8()?;
+        self.protocol = r.u8()?;
+        self.idle = r.u8()?;
+        Ok(())
     }
 }
 

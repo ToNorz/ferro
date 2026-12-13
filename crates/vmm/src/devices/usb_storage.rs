@@ -11,6 +11,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use super::usb::{Setup, Speed, Transfer, UsbDevice, device_descriptor, req, standard_request, string_descriptor};
+use crate::snapshot::{self, StateReader, StateWriter};
 use crate::{Error, Result};
 
 /// Sector size of an optical disc.
@@ -303,6 +304,64 @@ impl UsbDevice for UsbCdrom {
         self.configuration = 0;
         self.state = State::Command;
         self.sense = NO_SENSE;
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        w.u8(self.configuration);
+        for b in [self.sense.0, self.sense.1, self.sense.2] {
+            w.u8(b);
+        }
+        match &self.state {
+            State::Command => w.u8(0),
+            State::DataIn { data, at, tag, residue, status } => {
+                w.u8(1);
+                w.bytes(data);
+                w.u64(*at as u64);
+                w.u32(*tag);
+                w.u32(*residue);
+                w.u8(*status);
+            }
+            State::Reading { offset, left, tag, residue } => {
+                w.u8(2);
+                w.u64(*offset);
+                w.u64(*left);
+                w.u32(*tag);
+                w.u32(*residue);
+            }
+            State::DataOut { left, tag, status } => {
+                w.u8(3);
+                w.u32(*left);
+                w.u32(*tag);
+                w.u8(*status);
+            }
+            State::Status { tag, residue, status } => {
+                w.u8(4);
+                w.u32(*tag);
+                w.u32(*residue);
+                w.u8(*status);
+            }
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        self.configuration = r.u8()?;
+        self.sense = Sense(r.u8()?, r.u8()?, r.u8()?);
+        self.state = match r.u8()? {
+            0 => State::Command,
+            1 => {
+                let data = r.bytes()?.to_vec();
+                let at = r.u64()? as usize;
+                if at > data.len() {
+                    return Err(snapshot::bad("a saved DVD transfer is past its data"));
+                }
+                State::DataIn { data, at, tag: r.u32()?, residue: r.u32()?, status: r.u8()? }
+            }
+            2 => State::Reading { offset: r.u64()?, left: r.u64()?, tag: r.u32()?, residue: r.u32()? },
+            3 => State::DataOut { left: r.u32()?, tag: r.u32()?, status: r.u8()? },
+            4 => State::Status { tag: r.u32()?, residue: r.u32()?, status: r.u8()? },
+            _ => return Err(snapshot::bad("unknown saved DVD drive state")),
+        };
+        Ok(())
     }
 }
 

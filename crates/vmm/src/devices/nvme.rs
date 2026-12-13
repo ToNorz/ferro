@@ -18,6 +18,7 @@ use super::irq::IrqLine;
 use super::pci::{BarSpec, PciFunction};
 use super::{read_le, write_le};
 use crate::memory::GuestMemory;
+use crate::snapshot::{self, StateReader, StateWriter};
 use crate::{Error, Result};
 
 /// The BAR's size: registers, then doorbells.
@@ -475,6 +476,64 @@ impl Nvme {
 }
 
 impl PciFunction for Nvme {
+    fn save(&self, w: &mut StateWriter) {
+        for v in [self.cc, self.csts, self.aqa, self.intms] {
+            w.u32(v);
+        }
+        w.u64(self.asq);
+        w.u64(self.acq);
+        let mut sqs: Vec<_> = self.sqs.iter().collect();
+        sqs.sort_by_key(|(id, _)| **id);
+        w.u64(sqs.len() as u64);
+        for (&id, sq) in sqs {
+            w.u16(id);
+            w.u64(sq.base);
+            w.u32(sq.size);
+            w.u32(sq.head);
+            w.u16(sq.cq);
+        }
+        let mut cqs: Vec<_> = self.cqs.iter().collect();
+        cqs.sort_by_key(|(id, _)| **id);
+        w.u64(cqs.len() as u64);
+        for (&id, cq) in cqs {
+            w.u16(id);
+            w.u64(cq.base);
+            for v in [cq.size, cq.tail, cq.head] {
+                w.u32(v);
+            }
+            w.bool(cq.phase);
+            w.bool(cq.interrupts);
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> Result<()> {
+        (self.cc, self.csts, self.aqa, self.intms) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        self.asq = r.u64()?;
+        self.acq = r.u64()?;
+        let bad = || snapshot::bad("a saved NVMe queue is inconsistent");
+        self.sqs.clear();
+        for _ in 0..r.count(20)? {
+            let id = r.u16()?;
+            let sq = Sq { base: r.u64()?, size: r.u32()?, head: r.u32()?, cq: r.u16()? };
+            if sq.size == 0 || sq.size > 65536 || sq.head >= sq.size {
+                return Err(bad());
+            }
+            self.sqs.insert(id, sq);
+        }
+        self.cqs.clear();
+        for _ in 0..r.count(24)? {
+            let id = r.u16()?;
+            let (base, size, tail, head) = (r.u64()?, r.u32()?, r.u32()?, r.u32()?);
+            let cq = Cq { base, size, tail, head, phase: r.bool()?, interrupts: r.bool()? };
+            if cq.size == 0 || cq.size > 65536 || cq.tail >= cq.size || cq.head >= cq.size {
+                return Err(bad());
+            }
+            self.cqs.insert(id, cq);
+        }
+        self.update_irq();
+        Ok(())
+    }
+
     fn ids(&self) -> (u16, u16) {
         // QEMU's NVMe IDs, which guests recognise; drivers bind to the class anyway.
         (0x1b36, 0x0010)

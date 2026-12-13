@@ -17,6 +17,7 @@ use super::pci::{BarSpec, PciFunction};
 use super::usb::{Setup, Transfer, UsbDevice};
 use super::{read_le, write_le};
 use crate::memory::GuestMemory;
+use crate::snapshot::{self, StateReader, StateWriter};
 
 /// Ports (one device each) and device slots.
 const PORTS: usize = 8;
@@ -286,6 +287,108 @@ impl Xhci {
         }
         self.connect_ports();
         self.update_irq();
+    }
+
+    fn save(&self, w: &mut StateWriter) {
+        for v in [self.usbcmd, self.usbsts, self.dnctrl, self.config, self.iman, self.imod, self.erstsz] {
+            w.u32(v);
+        }
+        for v in [self.dcbaap, self.erstba, self.erdp] {
+            w.u64(v);
+        }
+        save_ring(w, &self.command_ring);
+        w.bool(self.crcr_running);
+        w.u32(self.event_segment);
+        w.u32(self.event_index);
+        w.bool(self.event_cycle);
+        w.u64(self.ports.len() as u64);
+        for p in &self.ports {
+            w.u32(p.portsc);
+            let mut d = StateWriter::new();
+            if let Some(dev) = &p.device {
+                dev.save(&mut d);
+            }
+            w.bytes(&d.into_bytes());
+        }
+        w.u64(self.slots.len() as u64);
+        for slot in &self.slots {
+            w.bool(slot.is_some());
+            let Some(s) = slot else { continue };
+            w.u64(s.port as u64);
+            w.u64(s.context);
+            for ep in &s.endpoints {
+                save_ring(w, &ep.ring);
+                for b in [ep.enabled, ep.halted, ep.stopped] {
+                    w.bool(b);
+                }
+            }
+            w.bool(s.setup.is_some());
+            let setup = s.setup.unwrap_or_default();
+            w.u8(setup.request_type);
+            w.u8(setup.request);
+            w.u16(setup.value);
+            w.u16(setup.index);
+            w.u16(setup.length);
+            w.bytes(&s.control_data);
+            w.bool(s.control_stalled);
+        }
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> crate::Result<()> {
+        let mut regs = [0u32; 7];
+        for v in &mut regs {
+            *v = r.u32()?;
+        }
+        [self.usbcmd, self.usbsts, self.dnctrl, self.config, self.iman, self.imod, self.erstsz] = regs;
+        (self.dcbaap, self.erstba, self.erdp) = (r.u64()?, r.u64()?, r.u64()?);
+        self.command_ring = restore_ring(r)?;
+        self.crcr_running = r.bool()?;
+        (self.event_segment, self.event_index, self.event_cycle) = (r.u32()?, r.u32()?, r.bool()?);
+        if r.u64()? as usize != self.ports.len() {
+            return Err(snapshot::bad("the saved USB controller has a different number of ports"));
+        }
+        for p in &mut self.ports {
+            p.portsc = r.u32()?;
+            let mut d = StateReader::new(r.bytes()?);
+            if let Some(dev) = &mut p.device {
+                dev.restore(&mut d)?;
+            }
+            d.finish("USB device")?;
+        }
+        if r.u64()? as usize != self.slots.len() {
+            return Err(snapshot::bad("the saved USB controller has a different number of slots"));
+        }
+        for slot in &mut self.slots {
+            *slot = None;
+            if !r.bool()? {
+                continue;
+            }
+            let port = r.u64()? as usize;
+            if port >= self.ports.len() {
+                return Err(snapshot::bad("a saved USB slot is on a port that doesn't exist"));
+            }
+            let context = r.u64()?;
+            let mut endpoints = [Endpoint::default(); 32];
+            for ep in &mut endpoints {
+                ep.ring = restore_ring(r)?;
+                (ep.enabled, ep.halted, ep.stopped) = (r.bool()?, r.bool()?, r.bool()?);
+            }
+            let has_setup = r.bool()?;
+            let setup =
+                Setup { request_type: r.u8()?, request: r.u8()?, value: r.u16()?, index: r.u16()?, length: r.u16()? };
+            let control_data = r.bytes()?.to_vec();
+            let control_stalled = r.bool()?;
+            *slot = Some(Slot {
+                port,
+                context,
+                endpoints,
+                setup: has_setup.then_some(setup),
+                control_data,
+                control_stalled,
+            });
+        }
+        self.update_irq();
+        Ok(())
     }
 
     fn update_irq(&self) {
@@ -896,7 +999,24 @@ impl Xhci {
     }
 }
 
+fn save_ring(w: &mut StateWriter, ring: &Ring) {
+    w.u64(ring.dequeue);
+    w.bool(ring.cycle);
+}
+
+fn restore_ring(r: &mut StateReader) -> crate::Result<Ring> {
+    Ok(Ring { dequeue: r.u64()?, cycle: r.bool()? })
+}
+
 impl PciFunction for SharedXhci {
+    fn save(&self, w: &mut StateWriter) {
+        self.0.lock().expect("xhci lock poisoned").save(w);
+    }
+
+    fn restore(&mut self, r: &mut StateReader) -> crate::Result<()> {
+        self.0.lock().expect("xhci lock poisoned").restore(r)
+    }
+
     fn ids(&self) -> (u16, u16) {
         // QEMU's qemu-xhci IDs; drivers bind to the class.
         (0x1b36, 0x000d)
@@ -1239,5 +1359,28 @@ mod tests {
         let mut report = [0u8; 8];
         d.mem.read(BUF + 0x100, &mut report).unwrap();
         assert_eq!(report, [0, 0, 0x04, 0, 0, 0, 0, 0]);
+
+        // Suspend and resume: a new controller given the saved state carries on with the
+        // guest's rings, slots and endpoints as they were.
+        let mut w = StateWriter::new();
+        d.x.save(&mut w);
+        let input = HidInput::default();
+        let back = Arc::new(std::sync::Mutex::new(Xhci::new(
+            vec![Box::new(Hid::new(HidKind::Keyboard, input.clone()))],
+            mem.clone(),
+        )));
+        let mut restored = SharedXhci(back.clone());
+        restored.restore(&mut StateReader::new(&w.into_bytes())).unwrap();
+        d.x = restored;
+        assert!(d.r32(OP + 0x400) & portsc::PED != 0, "the port is still enabled");
+        d.put_trb(d.ep1_at, BUF + 0x200, 8, trb::NORMAL << 10 | trb::IOC | trb::ISP);
+        d.ep1_at += 16;
+        d.w32(DOORBELLS + 4, 3);
+        input.key(0x05, true);
+        back.lock().unwrap().poll();
+        let (param, status, _) = d.next_event().expect("a report after resuming");
+        assert_eq!((param, status >> 24), (EP1_RING + 16, cc::SUCCESS));
+        d.mem.read(BUF + 0x200, &mut report).unwrap();
+        assert_eq!(report, [0, 0, 0x05, 0, 0, 0, 0, 0]);
     }
 }
