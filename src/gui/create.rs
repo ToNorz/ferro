@@ -103,19 +103,19 @@ impl FerroApp {
             .child(self.os_card(
                 GuestOs::Linux,
                 "Linux",
-                "Any ARM64 installer ISO: Ubuntu, Fedora, Debian, Kali, Alpine",
+                "Also use this for your own OS build. Choose its bootable disk image (.iso) below.",
                 cx,
             ))
             .child(self.os_card(
                 GuestOs::Windows,
                 "Windows",
-                "Windows 11 on ARM natively, or x86 Windows emulated, from an installer ISO",
+                "Run Windows apps and games in a full Windows desktop",
                 cx,
             ))
             .child(self.os_card(
                 GuestOs::Macos,
                 "macOS",
-                "Apple's restore image. Ferro downloads the latest for this Mac",
+                "Install a separate copy of macOS. Ferro can download the installer for you",
                 cx,
             ));
 
@@ -156,27 +156,31 @@ impl FerroApp {
         let image_name = f.image.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         let windows = f.os == GuestOs::Windows;
         let (image_label, image_hint) = match (macos, &image_name) {
-            (false, Some(n)) if windows => {
-                ("Installer ISO", format!("{n} · Ferro adds a setup disk so Windows 11 installs without a TPM"))
-            }
-            (false, Some(n)) => ("Installer ISO", n.clone()),
+            (false, Some(n)) if windows => ("Windows installer", format!("{n} · ready to install")),
+            (false, Some(n)) => ("Installer file", n.clone()),
             (false, None) if windows => (
-                "Installer ISO",
+                "Windows installer",
                 match f.arch {
-                    Arch::Arm64 => "A Windows 11 ARM64 ISO from Microsoft's download page".to_string(),
-                    Arch::X86_64 => "A Windows 10 or 11 x64 ISO from Microsoft's download page".to_string(),
+                    Arch::Arm64 => "Choose a Windows 11 installer file (.iso) for Apple silicon".to_string(),
+                    Arch::X86_64 => "Choose a Windows 10 or 11 installer file (.iso) for Intel or AMD".to_string(),
                 },
             ),
-            (false, None) => ("Installer ISO", "Optional. You can attach one later".to_string()),
-            (true, Some(n)) => ("Restore image", n.clone()),
-            (true, None) => ("Restore image", "Downloads the latest macOS this Mac supports, about 15 GB".to_string()),
+            (false, None) => (
+                "Installer file",
+                "Choose a bootable disk image (.iso) for Linux or your own OS build. It must match the system type above."
+                    .to_string(),
+            ),
+            (true, Some(n)) => ("macOS installer", n.clone()),
+            (true, None) => {
+                ("macOS installer", "Ferro can download the latest version for this Mac (about 15 GB)".to_string())
+            }
         };
         let image_controls = h_flex()
             .gap_2()
             .child(
                 Button::new("choose-image")
                     .small()
-                    .label(if macos { "Use IPSW File…" } else { "Choose ISO…" })
+                    .label(if macos { "Choose installer…" } else { "Choose file…" })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pick_path(false, "Choose", cx, |this, path, cx| {
                             this.form.image = Some(path);
@@ -205,10 +209,9 @@ impl FerroApp {
         let children = vec![
             v_flex()
                 .gap_1()
-                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("New Virtual Machine"))
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                    "ARM64 guests run at native speed on Apple's Virtualization framework. \
-                             x86_64 guests are emulated.",
+                .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child("Create a virtual machine"))
+                .child(div().max_w(px(620.)).text_sm().text_color(cx.theme().muted_foreground).child(
+                    "Choose the system you want to use. Apple silicon is faster on this Mac; Intel and AMD installers are supported at a slower speed.",
                 ))
                 .into_any_element(),
             os_choice.into_any_element(),
@@ -216,14 +219,14 @@ impl FerroApp {
             section("Name", vec![setting_row("Name", None, div().w(px(280.)).child(Input::new(&f.name)), cx)], cx)
                 .into_any_element(),
             section(
-                "Resources",
+                "Performance",
                 vec![
-                    setting_row("Processors", Some(format!("This Mac has {host_cpus}")), cpus, cx),
+                    setting_row("CPU cores", Some(format!("This Mac has {host_cpus}")), cpus, cx),
                     setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
-                    setting_row(
-                        "Disk",
+                        setting_row(
+                            "Storage",
                         Some(format!(
-                            "Grows only as the guest writes. {} free on this Mac",
+                            "Grows as you use it. {} free on this Mac",
                             format_size(bundle::free_space())
                         )),
                         disk,
@@ -262,7 +265,7 @@ impl FerroApp {
             .min_w_0()
             .p_4()
             .gap_3()
-            .rounded_lg()
+            .rounded_xl()
             .cursor_pointer()
             .border_1()
             .when(selected, |d| d.border_color(theme.primary).bg(theme.primary.opacity(0.06)))
@@ -270,12 +273,12 @@ impl FerroApp {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(icon_tile(FerroApp::os_icon(os), 36., cx))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                    .child(icon_tile(FerroApp::os_icon(os), 40., cx))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
                     .child(div().flex_1())
                     .when(selected, |d| d.child(Icon::new(IconName::CircleCheck).text_color(theme.primary))),
             )
-            .child(div().text_sm().text_color(theme.muted_foreground).child(blurb.to_string()))
+            .child(div().text_sm().line_height(px(20.)).text_color(theme.muted_foreground).child(blurb.to_string()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.form.os != os {
                     this.form.os = os;
@@ -305,7 +308,7 @@ impl FerroApp {
                 if f.effective_engine() == Engine::Qemu
                     && let Err(why) = manager::qemu_status(f.arch)
                 {
-                    return self.error(format!("This VM runs on QEMU, which isn't ready: {why}"), cx);
+                    return self.error(format!("The more compatible mode isn't ready yet: {why}"), cx);
                 }
                 let has_iso = image.is_some();
                 let vm = NewVm {
@@ -330,7 +333,7 @@ impl FerroApp {
                         } else if has_iso {
                             format!("Created {name}. Press Start to boot the installer.")
                         } else {
-                            format!("Created {name}. Attach an installer ISO under Boot, then press Start.")
+                            format!("Created {name}. Choose an installer file under Startup, then press Start.")
                         },
                         cx,
                     );
@@ -350,50 +353,54 @@ impl FerroApp {
         }
         let arch = h_flex()
             .gap_1()
-            .child(choice("arch-arm64", "ARM64", f.arch == Arch::Arm64, cx, |this| this.form.arch = Arch::Arm64))
-            .child(choice("arch-x86", "x86_64", f.arch == Arch::X86_64, cx, |this| this.form.arch = Arch::X86_64));
+            .child(choice("arch-arm64", "Apple silicon", f.arch == Arch::Arm64, cx, |this| {
+                this.form.arch = Arch::Arm64
+            }))
+            .child(choice("arch-x86", "Intel / AMD", f.arch == Arch::X86_64, cx, |this| this.form.arch = Arch::X86_64));
         let arch_hint = match f.arch {
-            Arch::Arm64 => "Native speed. Needs an ARM64 build of the OS",
-            Arch::X86_64 => "Emulated with QEMU: runs Intel/AMD builds, but much slower than ARM64",
+            Arch::Arm64 => "Recommended for speed. Choose an installer made for Apple silicon.",
+            Arch::X86_64 => "For Intel and AMD installers. Runs slower on this Mac.",
         };
-        let mut rows = vec![setting_row("Architecture", Some(arch_hint.to_string()), arch, cx)];
+        let mut rows = vec![setting_row("System type", Some(arch_hint.to_string()), arch, cx)];
 
         let engine = f.effective_engine();
         if f.arch == Arch::Arm64 {
             let control = h_flex()
                 .gap_1()
-                .child(choice("engine-apple", "Apple", f.engine == Engine::Apple, cx, |this| {
+                .child(choice("engine-apple", "Recommended", f.engine == Engine::Apple, cx, |this| {
                     this.form.engine = Engine::Apple
                 }))
-                .child(choice("engine-qemu", "QEMU", f.engine == Engine::Qemu, cx, |this| {
+                .child(choice("engine-qemu", "More compatible", f.engine == Engine::Qemu, cx, |this| {
                     this.form.engine = Engine::Qemu
                 }))
                 .when(f.os == GuestOs::Linux, |d| {
-                    d.child(choice("engine-ferro", "Ferro", f.engine == Engine::Ferro, cx, |this| {
+                    d.child(choice("engine-ferro", "Experimental", f.engine == Engine::Ferro, cx, |this| {
                         this.form.engine = Engine::Ferro
                     }))
                 });
             let hint = match (f.os, engine) {
                 (GuestOs::Windows, Engine::Apple) => {
-                    "Apple's Virtualization framework. Experimental for Windows: if setup doesn't start, switch to QEMU"
+                    "Fastest option. If Windows setup has trouble, switch to More compatible."
                 }
-                (_, Engine::Apple) => "Apple's Virtualization framework, built into macOS",
-                (_, Engine::Qemu) => "QEMU with Hypervisor.framework: native speed, broader device support",
+                (_, Engine::Apple) => "Fastest option, built into macOS.",
+                (_, Engine::Qemu) => {
+                    "Supports more devices and installers. Usually just as fast for Apple silicon systems."
+                }
                 (_, Engine::Ferro) => {
-                    "Ferro's own virtual machine monitor: Linux from an installer ISO, with display, network, sound, clipboard and shared folders"
+                    "Early access. Includes display, internet, sound, clipboard, and shared folders for Linux."
                 }
             };
-            rows.push(setting_row("Engine", Some(hint.to_string()), control, cx));
+            rows.push(setting_row("Virtual machine mode", Some(hint.to_string()), control, cx));
         }
         if engine == Engine::Qemu {
             let (label, hint) = match manager::qemu_status(f.arch) {
-                Ok(install) if install.bundled => ("QEMU", "Built into Ferro".to_string()),
-                Ok(install) => ("QEMU", format!("Using {}", install.binary.display())),
-                Err(why) => ("QEMU needed", why),
+                Ok(install) if install.bundled => ("Compatibility support", "Included with Ferro".to_string()),
+                Ok(_) => ("Compatibility support", "Available on this Mac".to_string()),
+                Err(_) => ("Compatibility support", "Not available on this Mac".to_string()),
             };
             rows.push(setting_row(label, Some(hint), div(), cx));
         }
-        section("Platform", rows, cx).into_any_element()
+        section("System compatibility", rows, cx).into_any_element()
     }
 
     /// Windows: an optional second ISO with drivers, such as virtio-win.
@@ -401,11 +408,11 @@ impl FerroApp {
         let f = &self.form;
         let hint = match &f.drivers {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            None => "Optional. The virtio-win ISO adds network and shared folder drivers".to_string(),
+            None => "Optional. Add this if Windows is missing network or shared folder support".to_string(),
         };
         let controls = h_flex()
             .gap_2()
-            .child(Button::new("choose-drivers").small().label("Choose ISO…").on_click(cx.listener(
+            .child(Button::new("choose-drivers").small().label("Choose file…").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.pick_path(false, "Choose", cx, |this, path, cx| {
                         this.form.drivers = Some(path);
@@ -421,7 +428,7 @@ impl FerroApp {
                     },
                 )))
             });
-        setting_row("Drivers", Some(hint), controls, cx)
+        setting_row("Windows drivers", Some(hint), controls, cx)
     }
 }
 

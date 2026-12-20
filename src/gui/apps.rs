@@ -142,7 +142,7 @@ impl FerroApp {
                 }
                 Err(e) => {
                     self.pending_runs.clear();
-                    self.error(format!("Couldn't download Wine: {e}"), cx);
+                    self.error(format!("Couldn't prepare Windows app support: {e}"), cx);
                     self.wine_install_failed = Some(e);
                 }
             }
@@ -177,7 +177,7 @@ impl FerroApp {
             return;
         }
         if self.wine.as_ref().is_some_and(|w| w.managed) && self.bottles.iter().any(|b| b.running.is_some()) {
-            return self.error("Quit the Windows programs that are running before updating Wine.", cx);
+            return self.error("Close all running Windows apps before updating app support.", cx);
         }
         self.wine_install_failed = None;
         let state = Arc::new(Mutex::new(wine_install::Progress { phase: "Starting…".into(), ..Default::default() }));
@@ -197,16 +197,16 @@ impl FerroApp {
             return self.error(format!("{e:#}"), cx);
         }
         if Bottle::exists(&name) {
-            return self.error(format!("A bottle named {name} already exists."), cx);
+            return self.error(format!("A Windows app setup named {name} already exists."), cx);
         }
         let program = self.bottle_form.program.clone();
         if let Some(Ok(kind)) = &self.bottle_form.program_info
             && let Some(problem) = kind.problem()
         {
-            return self.error(format!("Wine can't run {}. {problem}", file_name(program.as_deref().unwrap())), cx);
+            return self.error(format!("Ferro can't run {}. {problem}", file_name(program.as_deref().unwrap())), cx);
         }
         let config = BottleConfig { name: name.clone(), created_at: bundle::now_secs(), ..Default::default() };
-        if self.report("Couldn't create the bottle", Bottle::create(config), cx).is_none() {
+        if self.report("Couldn't create the Windows app setup", Bottle::create(config), cx).is_none() {
             return;
         }
         self.page = Page::Bottle(name.clone());
@@ -217,7 +217,7 @@ impl FerroApp {
                 let ready = self.windows_runtime_ready();
                 self.run_in_bottle(&name, "wineboot", cx);
                 if ready {
-                    self.info(format!("Created {name}. Wine is setting it up; then press Run Program…"), cx);
+                    self.info(format!("Created {name}. Ferro is preparing it; then choose Run App…"), cx);
                 }
             }
         }
@@ -239,9 +239,9 @@ impl FerroApp {
             }
             self.ensure_windows_runtime(true, cx);
             let waiting_for = if self.wine.is_none() || self.wine_install.is_some() {
-                "Wine has downloaded"
+                "Windows app support is ready"
             } else {
-                "Rosetta is installed"
+                "Intel app support is ready"
             };
             return self.info(format!("{what} will start in {name} as soon as {waiting_for}."), cx);
         }
@@ -257,7 +257,7 @@ impl FerroApp {
                     && self.wine.as_ref().is_some_and(|w| w.has_vulkan() && !w.has_d3dmetal()) =>
             {
                 Some(format!(
-                    "It uses {}. If it runs slowly, try DXVK under Graphics & Performance.",
+                    "It uses {}. If it runs slowly, try High performance under Graphics & Performance.",
                     pe.graphics().unwrap_or("DirectX")
                 ))
             }
@@ -306,7 +306,7 @@ impl FerroApp {
         let answer = window.prompt(
             PromptLevel::Critical,
             &format!("Delete {name}?"),
-            Some("The bottle and every program installed in it will be permanently deleted. Files in your Mac's own folders are kept."),
+            Some("This removes the Windows app setup and everything installed inside it. Files in your Mac's own folders are kept."),
             &["Delete", "Cancel"],
             cx,
         );
@@ -333,9 +333,7 @@ impl FerroApp {
     pub fn render_new_bottle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let f = &self.bottle_form;
         let (program_hint, program_ok) = match (&f.program, &f.program_info) {
-            (None, _) => {
-                (format!("Optional. An installer or program ({}) to run in the new bottle", wine::RUNNABLE), true)
-            }
+            (None, _) => (format!("Optional. Choose an installer or Windows app ({}) to run", wine::RUNNABLE), true),
             (Some(p), Some(Ok(kind))) => match kind.problem() {
                 Some(problem) => (format!("{} · {problem}", file_name(p)), false),
                 None => (format!("{} · {}", file_name(p), kind.summary()), true),
@@ -367,24 +365,23 @@ impl FerroApp {
                 .gap_1()
                 .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Run Windows Apps"))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                    "Windows programs run directly on your Mac through Wine, as in CrossOver: no virtual machine \
-                     and no Windows license. Each bottle is a separate Windows setup, so programs in one can't \
+                    "Run Windows apps directly on your Mac, without a full Windows virtual machine. Each setup keeps its apps and settings separate, so programs in one can't \
                      break another.",
                 ))
                 .into_any_element(),
             section("Program", vec![program_row], cx).into_any_element(),
             section(
-                "Bottle",
+                "Windows app setup",
                 vec![setting_row(
                     "Name",
-                    Some("Letters, digits, '-', '_' and '.'".into()),
+                    Some("A name to help you recognize this setup".into()),
                     div().w(px(280.)).child(Input::new(&f.name)),
                     cx,
                 )],
                 cx,
             )
             .into_any_element(),
-            section("Wine", self.wine_rows(cx), cx).into_any_element(),
+            section("Windows app support", self.wine_rows(cx), cx).into_any_element(),
             h_flex()
                 .gap_2()
                 .justify_end()
@@ -429,10 +426,10 @@ impl FerroApp {
         match &self.wine {
             None => {
                 let (label, hint, button) = match &self.wine_install_failed {
-                    Some(e) => ("Couldn't download Wine", e.clone(), "Try Again"),
+                    Some(e) => ("Couldn't prepare Windows app support", e.clone(), "Try Again"),
                     None => (
-                        "Wine downloads by itself",
-                        "The first time a Windows program runs, Ferro downloads WineHQ's macOS build of Wine Staging (about 230 MB) and checks it against the SHA-256 GitHub lists for it".into(),
+                        "Preparing Windows app support",
+                        "Ferro needs a support download before it can run Windows apps (about 230 MB).".into(),
                         "Download Now",
                     ),
                 };
@@ -453,8 +450,8 @@ impl FerroApp {
         if !wine::rosetta_installed() {
             let installing = self.rosetta_installing();
             rows.push(setting_row(
-                if installing { "Installing Rosetta…" } else { "Rosetta isn't installed yet" },
-                Some("Wine is Intel code, which Apple's Rosetta translates. It's part of macOS, so Ferro has Apple's installer add it before the first program runs, and macOS asks you to accept Apple's license".into()),
+                if installing { "Preparing Intel app support…" } else { "Intel app support is needed" },
+                Some("macOS can add this support when you first run an Intel app. It may ask you to accept Apple's license.".into()),
                 Button::new("install-rosetta-now")
                     .small()
                     .label(if installing { "Installing…" } else { "Install Now" })
@@ -469,13 +466,13 @@ impl FerroApp {
     pub fn render_bottle(&self, b: &BottleRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut children = vec![self.bottle_header(b, cx).into_any_element()];
         if self.wine.is_none() {
-            children.push(section("Wine", self.wine_rows(cx), cx).into_any_element());
+            children.push(section("Windows app support", self.wine_rows(cx), cx).into_any_element());
         }
         children.push(self.programs_section(b, cx).into_any_element());
         children.push(self.graphics_section(b, cx).into_any_element());
         children.push(self.tools_section(b, cx).into_any_element());
         if self.wine.is_some() {
-            children.push(section("Wine", self.wine_rows(cx), cx).into_any_element());
+            children.push(section("Windows app support", self.wine_rows(cx), cx).into_any_element());
         }
         children.push(self.bottle_files_section(b, cx).into_any_element());
         page(format!("bottle-{}", b.name), children)
@@ -484,9 +481,9 @@ impl FerroApp {
     fn bottle_header(&self, b: &BottleRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = &b.config;
         let graphics = match c.graphics {
-            Graphics::Dxvk => "DXVK",
-            Graphics::Auto if self.wine.as_ref().is_some_and(|w| w.has_d3dmetal()) => "D3DMetal",
-            Graphics::Auto => "Wine graphics",
+            Graphics::Dxvk => "High performance graphics",
+            Graphics::Auto if self.wine.as_ref().is_some_and(|w| w.has_d3dmetal()) => "High performance graphics",
+            Graphics::Auto => "Automatic graphics",
         };
         let installed = b.shortcuts.len() + c.programs.len();
         let subtitle = format!(
@@ -505,8 +502,8 @@ impl FerroApp {
             Button::new("run-program")
                 .primary()
                 .icon(IconName::Play)
-                .label("Run Program…")
-                .tooltip("Run a program or installer in this bottle. You can also drop one on this window")
+                .label("Run App…")
+                .tooltip("Choose a Windows app or installer. You can also drag one onto this window.")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let name = n1.clone();
                     this.pick_file(window, cx, move |this, path, _, cx| {
@@ -520,7 +517,7 @@ impl FerroApp {
                 Button::new("quit-programs")
                     .icon(IconName::Square)
                     .label("Quit All")
-                    .tooltip("Ask every program in this bottle to quit. Press again to force them")
+                    .tooltip("Ask all Windows apps in this setup to close.")
                     .on_click(cx.listener(move |this, _, _, cx| this.stop_bottle(&n2, false, cx)))
                     .into_any_element(),
             );
@@ -533,7 +530,13 @@ impl FerroApp {
             );
         }
         v_flex()
-            .gap_5()
+            .gap_4()
+            .px_5()
+            .py_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().group_box.opacity(0.52))
             .child(
                 h_flex()
                     .gap_4()
@@ -542,7 +545,7 @@ impl FerroApp {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_0p5()
+                            .gap_1()
                             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).truncate().child(b.name.clone()))
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(subtitle)),
                     )
@@ -574,7 +577,7 @@ impl FerroApp {
             let program = s.path.to_string_lossy().into_owned();
             rows.push(setting_row(
                 &s.name,
-                Some("Installed · Start menu".into()),
+                Some("Installed app".into()),
                 run_button(format!("run-shortcut-{i}"), &b.name, program, cx),
                 cx,
             ));
@@ -626,7 +629,7 @@ impl FerroApp {
             )),
             cx,
         ));
-        section("Programs", rows, cx)
+        section("Installed apps", rows, cx)
     }
 
     fn graphics_section(&self, b: &BottleRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -643,19 +646,17 @@ impl FerroApp {
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bottle(&name, |c| c.graphics = value, cx)))
         };
         let graphics_hint = match (c.graphics, d3dmetal) {
-            (Graphics::Auto, true) => "D3DMetal from Apple's Game Porting Toolkit: DirectX 11 and 12 straight to Metal",
-            (Graphics::Auto, false) => "Wine's own DirectX translation. Works with the most programs",
-            (Graphics::Dxvk, _) if !vulkan => "This Wine has no Vulkan (MoltenVK), so DXVK can't run here",
-            (Graphics::Dxvk, _) => {
-                "DirectX 9, 10 and 11 to Vulkan, run on Metal by MoltenVK. Often much faster in games"
-            }
+            (Graphics::Auto, true) => "Recommended. Uses Apple's graphics support for newer Windows games.",
+            (Graphics::Auto, false) => "Recommended. Works with the widest range of Windows apps.",
+            (Graphics::Dxvk, _) if !vulkan => "High performance mode isn't available with the current app support.",
+            (Graphics::Dxvk, _) => "May improve frame rates in some games. If an app has problems, use Recommended.",
         };
         let mut rows = vec![setting_row(
-            "Graphics",
+            "Graphics mode",
             Some(graphics_hint.into()),
             h_flex().gap_1().child(pick("graphics-auto", "Automatic", Graphics::Auto, cx)).child(pick(
                 "graphics-dxvk",
-                "DXVK",
+                "High performance",
                 Graphics::Dxvk,
                 cx,
             )),
@@ -664,13 +665,15 @@ impl FerroApp {
         if c.graphics == Graphics::Dxvk {
             let name = b.name.clone();
             rows.push(setting_row(
-                "DXVK files",
+                "High performance graphics files",
                 Some(match &c.dxvk_dir {
-                    Some(dir) => format!("{} · copied into the bottle when a program starts", dir.display()),
-                    None => "Download a DXVK release for macOS (DXVK-macOS on GitHub), unpack it, and choose the folder with x64 and x32 inside".into(),
+                    Some(_) => "Ready to use.".into(),
+                    None => "Optional. Choose a graphics support folder if you have one.".into(),
                 }),
-                Button::new("choose-dxvk").small().label(if c.dxvk_dir.is_some() { "Change…" } else { "Choose Folder…" }).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                Button::new("choose-dxvk")
+                    .small()
+                    .label(if c.dxvk_dir.is_some() { "Change…" } else { "Choose Folder…" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let name = name.clone();
                         this.pick_path(true, "Use", cx, move |this, dir, cx| {
                             let checked = wine::validate_dxvk_dir(&dir).map(|()| dir);
@@ -678,8 +681,7 @@ impl FerroApp {
                                 this.edit_bottle(&name, |c| c.dxvk_dir = Some(dir), cx)
                             }
                         });
-                    }),
-                ),
+                    })),
                 cx,
             ));
         }
@@ -691,32 +693,29 @@ impl FerroApp {
             }))
         };
         rows.push(setting_row(
-            "MSync",
-            Some(
-                "Faster hand-offs between a program's threads, as in CrossOver. Wine builds without it ignore it"
-                    .into(),
-            ),
+            "Improve app responsiveness",
+            Some("Can make some Windows apps feel more responsive. Turn it off if you notice problems.".into()),
             toggle("msync", c.msync, |c, v| c.msync = v, cx),
             cx,
         ));
         rows.push(setting_row(
-            "AVX",
-            Some("Tell programs the CPU has AVX and AVX2, which Rosetta can run on macOS 15 and later. Some recent games need it".into()),
+            "Support newer games",
+            Some("Some recent games need this processor feature. Turn it on only if a game asks for it.".into()),
             toggle("avx", c.avx, |c, v| c.avx = v, cx),
             cx,
         ));
         rows.push(setting_row(
-            "Metal HUD",
-            Some("Show the frame rate and GPU time over the program's windows".into()),
+            "Show performance information",
+            Some("Display frame rate and graphics timing over app windows.".into()),
             toggle("metal-hud", c.metal_hud, |c, v| c.metal_hud = v, cx),
             cx,
         ));
         rows.push(setting_row(
-            "Processor",
+            "Intel app support",
             Some(if wine::rosetta_installed() {
-                "Intel code is translated to Apple silicon by Rosetta 2 once, then cached, so it runs at close to native speed".into()
+                "macOS translates Intel apps so they can run on Apple silicon.".into()
             } else {
-                "Rosetta 2 isn't installed yet. macOS offers to install it the first time Wine runs".into()
+                "macOS may ask to add Intel app support the first time you run an app.".into()
             }),
             div(),
             cx,
@@ -741,19 +740,14 @@ impl FerroApp {
         section(
             "Tools",
             vec![
+                setting_row("Windows tools", Some("Windows settings and troubleshooting tools.".into()), tools, cx),
                 setting_row(
-                    "Windows tools",
-                    Some("Wine's versions of the Windows tools, for this bottle".into()),
-                    tools,
-                    cx,
-                ),
-                setting_row(
-                    "C: drive",
+                    "Windows app files",
                     Some(if initialized {
-                        "Where Windows programs install. Your Mac's Desktop, Documents and Downloads are linked into it"
+                        "Where apps are installed. Your Mac's Desktop, Documents, and Downloads are available here."
                             .into()
                     } else {
-                        "Created the first time something runs in this bottle".into()
+                        "Created the first time you run an app in this setup.".into()
                     }),
                     Button::new("open-c-drive")
                         .small()
@@ -785,9 +779,9 @@ impl FerroApp {
                     cx,
                 ),
                 setting_row(
-                    "Log",
-                    Some("What Wine printed while programs ran. Set FERRO_WINE_DEBUG for more detail".into()),
-                    Button::new("open-log").small().label("Open Log").disabled(!has_log).on_click(cx.listener(
+                    "Troubleshooting details",
+                    Some("A record of what happened while Windows apps were running.".into()),
+                    Button::new("open-log").small().label("Open details").disabled(!has_log).on_click(cx.listener(
                         move |_, _, _, _| {
                             let _ = std::process::Command::new("open").arg("-t").arg(&log).spawn();
                         },

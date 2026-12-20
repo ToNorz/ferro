@@ -12,7 +12,7 @@ use gpui_kit::*;
 use super::widgets::{icon_tile, page, section, setting_row, status_pill, stepper};
 use super::{FerroApp, VmRow};
 use crate::config::{Arch, Engine, GuestOs, NetworkMode, VmConfig};
-use crate::machine::{self, LINUX_SHARE_TAG, ROSETTA_TAG};
+use crate::machine;
 use crate::manager::{self, DISPLAY_PRESETS, Status};
 use crate::runner::ControlSignal;
 use crate::util::{format_size, format_time};
@@ -35,6 +35,7 @@ impl FerroApp {
                     .into_any_element(),
             );
         }
+        children.push(self.resource_overview(vm, cx).into_any_element());
         children.push(self.hardware_section(vm, cx).into_any_element());
         if vm.config.os != GuestOs::Macos {
             children.push(self.boot_section(vm, cx).into_any_element());
@@ -52,39 +53,75 @@ impl FerroApp {
         let c = &vm.config;
         let platform = match (c.os, c.engine(), c.is_emulated()) {
             (GuestOs::Macos, _, _) => String::new(),
-            (_, _, true) => format!(" · {} emulated", c.arch),
-            (_, Engine::Qemu, false) => format!(" · {} on QEMU", c.arch),
-            (_, Engine::Ferro, false) => " · Ferro VMM".to_string(),
-            (_, Engine::Apple, false) => String::new(),
+            (_, _, true) => " · Intel / AMD mode (slower)".to_string(),
+            (_, Engine::Qemu, false) => " · More compatible mode".to_string(),
+            (_, Engine::Ferro, false) => " · Experimental mode".to_string(),
+            (_, Engine::Apple, false) => " · Apple silicon".to_string(),
         };
         let subtitle = format!(
-            "{}{platform} · {} CPUs · {} memory · {} disk",
+            "{}{platform}  ·  {} CPU cores  ·  {} memory  ·  {} storage",
             c.os,
             c.cpus,
             format_size(c.memory_mib << 20),
             format_size(vm.disk_size)
         );
         let status = match (vm.status, &vm.ip) {
-            (Status::Running(_), Some(ip)) => format!("Running · {ip}"),
+            (Status::Running(_), Some(ip)) => format!("Running · Network address {ip}"),
             (s, _) => s.label().to_string(),
         };
         v_flex()
-            .gap_5()
+            .gap_4()
+            .px_5()
+            .py_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.28))
+            .bg(cx.theme().primary.opacity(0.045))
             .child(
                 h_flex()
                     .gap_4()
-                    .child(icon_tile(FerroApp::os_icon(c.os), 56., cx))
+                    .child(icon_tile(FerroApp::os_icon(c.os), 76., cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_0p5()
+                            .gap_1()
                             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).truncate().child(vm.name.clone()))
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(subtitle)),
                     )
                     .child(status_pill(vm.status, status, cx)),
             )
             .child(self.render_actions(vm, cx))
+    }
+
+    /// A quick dashboard summary before the editable settings below.
+    fn resource_overview(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = &vm.config;
+        let items = [
+            ("CPU CORES", c.cpus.to_string()),
+            ("MEMORY", format_size(c.memory_mib << 20)),
+            ("STORAGE", format!("{} used", format_size(vm.disk_usage))),
+        ];
+        h_flex().gap_3().children(items.into_iter().map(|(label, value)| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .px_4()
+                .py_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().group_box.opacity(0.72))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                )
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(value))
+        }))
     }
 
     fn render_actions(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -110,15 +147,15 @@ impl FerroApp {
                     Button::new("suspend")
                         .disabled(!can_suspend)
                         .icon(IconName::Pause)
-                        .label("Suspend")
-                        .tooltip("Save the VM's memory to disk and stop it. Resume picks up where it left off.")
+                        .label("Save & Close")
+                        .tooltip("Save this session and close the virtual machine. Open it later to continue where you left off.")
                         .on_click(cx.listener(move |this, _, _, cx| this.control(&b, ControlSignal::Suspend, cx)))
                         .into_any_element(),
                 );
                 primary.push(
                     Button::new("force-stop")
                         .danger()
-                        .label("Force Stop")
+                        .label("Stop Immediately")
                         .on_click(cx.listener(move |this, _, _, cx| this.control(&c, ControlSignal::ForceStop, cx)))
                         .into_any_element(),
                 );
@@ -135,8 +172,8 @@ impl FerroApp {
                 );
                 primary.push(
                     Button::new("discard")
-                        .label("Discard Saved State")
-                        .tooltip("Throw away the suspended session. The VM boots fresh next time.")
+                        .label("Discard saved session")
+                        .tooltip("Forget this saved session. Next time, the virtual machine starts from the beginning.")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = manager::discard_saved_state(&b);
                             this.report("Couldn't discard saved state", result, cx);
@@ -178,7 +215,7 @@ impl FerroApp {
                 Button::new("clone")
                     .ghost()
                     .icon(IconName::Copy)
-                    .label("Clone")
+                    .label("Make a Copy")
                     .disabled(!stopped || vm.status == Status::Incomplete)
                     .tooltip("Copy this VM. The copy shares disk space with it until either one changes.")
                     .on_click(cx.listener(move |this, _, _, cx| this.clone_vm(&a, cx))),
@@ -213,16 +250,16 @@ impl FerroApp {
             });
         let disk = h_flex()
             .gap_2()
-            .child(div().w(px(130.)).child(Input::new(&self.resize_input).suffix("GB").disabled(running)))
+            .child(div().w(px(110.)).child(Input::new(&self.resize_input).suffix("GB").disabled(running)))
             .child(
                 Button::new("grow-disk")
                     .small()
-                    .label("Grow Disk")
+                    .label("Increase storage")
                     .disabled(running)
-                    .tooltip("Make the disk bigger, then grow the partition inside the guest")
+                    .tooltip("Raise the maximum storage this virtual machine can use.")
                     .on_click(cx.listener(move |this, _, window, cx| this.resize_disk(&n3, window, cx))),
             );
-        let display = h_flex().gap_1().children(DISPLAY_PRESETS.iter().map(|&(w, h)| {
+        let display = h_flex().max_w(px(320.)).gap_1().flex_wrap().children(DISPLAY_PRESETS.iter().map(|&(w, h)| {
             let selected = c.display.width == w && c.display.height == h;
             let n = name.clone();
             Button::new(SharedString::from(format!("display-{w}x{h}")))
@@ -237,12 +274,12 @@ impl FerroApp {
         }));
 
         section(
-            "Hardware",
+            "Performance",
             vec![
-                setting_row("Processors", Some(format!("This Mac has {host_cpus}")), cpus, cx),
+                setting_row("CPU cores", Some(format!("This Mac has {host_cpus}")), cpus, cx),
                 setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
                 setting_row(
-                    "Disk",
+                    "Storage",
                     Some(format!(
                         "{} of {} used · {} free on this Mac{}",
                         format_size(vm.disk_usage),
@@ -253,7 +290,12 @@ impl FerroApp {
                     disk,
                     cx,
                 ),
-                setting_row("Display", Some("Size at startup. Resizing the window resizes it too".into()), display, cx),
+                setting_row(
+                    "Screen size",
+                    Some("Starting size. The screen adjusts when you resize the window.".into()),
+                    display,
+                    cx,
+                ),
             ],
             cx,
         )
@@ -286,15 +328,13 @@ impl FerroApp {
                 )
             });
         let mut rows = vec![setting_row(
-            "Installer ISO",
+            "Installer file",
             Some(if c.iso.is_some() && c.os == GuestOs::Windows {
-                format!(
-                    "{iso_label} · attached with Ferro's setup disk for Windows 11. Eject both by ejecting this once Windows is installed"
-                )
+                format!("{iso_label} · attached for Windows setup. You can remove it after Windows is installed.")
             } else if c.iso.is_some() {
-                format!("{iso_label} · attached as a USB drive. Eject it once the install is done")
+                format!("{iso_label} · attached for setup. Remove it when installation is done.")
             } else {
-                "None attached".to_string()
+                "No installer selected".to_string()
             }),
             iso_controls,
             cx,
@@ -306,7 +346,7 @@ impl FerroApp {
             rows.extend(self.kernel_rows(vm, cx));
         }
         rows.push(self.engine_row(vm, cx).into_any_element());
-        section("Boot", rows, cx)
+        section("Startup & system", rows, cx)
     }
 
     /// Linux: boot a kernel (and initrd) directly instead of through EFI. The Ferro engine
@@ -338,22 +378,19 @@ impl FerroApp {
         };
 
         let Some(k) = &c.kernel_boot else {
-            let hint =
-                "None: boots from the disk or installer with EFI. Optional: an ARM64 Linux kernel to boot directly";
+            let hint = "Optional advanced setting. Most Linux installers do not need this.";
             let set = |c: &mut VmConfig, kernel: PathBuf| {
                 c.kernel_boot = Some(crate::config::LinuxKernelBoot { kernel, initrd: None, cmdline: String::new() })
             };
             return vec![
-                setting_row("Kernel", Some(hint.into()), picker("choose-kernel", false, "Boot", set, cx), cx)
-                    .into_any_element(),
+                setting_row(
+                    "Linux startup file",
+                    Some(hint.into()),
+                    picker("choose-kernel", false, "Choose", set, cx),
+                    cx,
+                )
+                .into_any_element(),
             ];
-        };
-        let cmdline = if c.engine() == Engine::Ferro {
-            crate::vmm_engine::cmdline(&k.cmdline)
-        } else if k.cmdline.is_empty() {
-            "default command line".to_string()
-        } else {
-            k.cmdline.clone()
         };
         let kernel_controls = h_flex()
             .gap_2()
@@ -394,11 +431,10 @@ impl FerroApp {
                 ))
             });
         vec![
-            setting_row("Kernel", Some(format!("{} · {cmdline}", file_name(&k.kernel))), kernel_controls, cx)
-                .into_any_element(),
+            setting_row("Linux startup file", Some(file_name(&k.kernel)), kernel_controls, cx).into_any_element(),
             setting_row(
-                "Initial ramdisk",
-                Some(k.initrd.as_deref().map_or("None".to_string(), file_name)),
+                "Additional startup file",
+                Some(k.initrd.as_deref().map_or("No file selected".to_string(), file_name)),
                 initrd_controls,
                 cx,
             )
@@ -411,8 +447,8 @@ impl FerroApp {
         let name = vm.name.clone();
         let nat = c.network == NetworkMode::Nat;
         let mut rows = vec![setting_row(
-            "Networking",
-            Some("Shared (NAT): reaches the internet and this Mac through macOS".into()),
+            "Internet access",
+            Some("Lets this virtual machine use the internet. Turn it off to disconnect it.".into()),
             Switch::new("network").checked(nat).on_click(cx.listener(move |this, on: &bool, _, cx| {
                 let mode = if *on { NetworkMode::Nat } else { NetworkMode::None };
                 this.edit(&name, |c| c.network = mode, cx)
@@ -421,21 +457,18 @@ impl FerroApp {
         )];
         if nat && c.engine() == Engine::Qemu {
             rows.push(setting_row(
-                "Address",
-                Some(format!(
-                    "QEMU's private NAT: the guest gets 10.0.2.15 and reaches this Mac at 10.0.2.2 · MAC {}",
-                    c.mac_address.as_deref().unwrap_or("random")
-                )),
+                "Network address",
+                Some("Use this address to connect to the virtual machine from your Mac.".into()),
                 div(),
                 cx,
             ));
         } else if nat {
             rows.push(setting_row(
-                "Address",
+                "Network address",
                 Some(match (&vm.ip, vm.status.is_running()) {
-                    (Some(ip), _) => format!("IP {ip} · MAC {}", c.mac_address.as_deref().unwrap_or("random")),
-                    (None, true) => "Waiting for the guest to get an address…".into(),
-                    (None, false) => format!("MAC {}", c.mac_address.as_deref().unwrap_or("random")),
+                    (Some(ip), _) => format!("Use {ip} to connect to the virtual machine."),
+                    (None, true) => "Waiting for an address…".into(),
+                    (None, false) => "Shown when the virtual machine is running.".into(),
                 }),
                 div(),
                 cx,
@@ -455,7 +488,7 @@ impl FerroApp {
                 setting_row(
                     &format_time(s.created_at),
                     Some(
-                        if s.has_saved_state { "Disk, settings and suspended session" } else { "Disk and settings" }
+                        if s.has_saved_state { "Includes the open session" } else { "System files and settings" }
                             .into(),
                     ),
                     h_flex()
@@ -485,24 +518,24 @@ impl FerroApp {
             .collect();
         let name = vm.name.clone();
         rows.push(setting_row(
-            if vm.snapshots.is_empty() { "No snapshots" } else { "New snapshot" },
+            if vm.snapshots.is_empty() { "No saved points" } else { "Save a restore point" },
             Some(
                 if running {
-                    "Shut down or suspend the VM to take one"
+                    "Close or save the virtual machine first"
                 } else {
-                    "Saves the disk and settings, plus the session if suspended. Takes space only as the disk changes"
+                    "Save the current system so you can return to it later. Uses extra space as files change."
                 }
                 .into(),
             ),
             Button::new("take-snapshot")
                 .small()
                 .icon(IconName::Plus)
-                .label("Take Snapshot")
+                .label("Save Restore Point")
                 .disabled(running || vm.status == Status::Incomplete)
                 .on_click(cx.listener(move |this, _, _, cx| this.take_snapshot(&name, cx))),
             cx,
         ));
-        section("Snapshots", rows, cx)
+        section("Restore points", rows, cx)
     }
 
     fn shares_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -553,20 +586,21 @@ impl FerroApp {
         let name = vm.name.clone();
         let hint = match (c.os, c.engine()) {
             (GuestOs::Linux, Engine::Qemu) => {
-                "Shared over 9p. In the guest: sudo mount -t 9p -o trans=virtio <folder name> /mnt".to_string()
+                "Linux needs an extra setup step before shared folders appear.".to_string()
             }
             (GuestOs::Linux, _) if !c.shared_folders.is_empty() => {
-                format!("In the guest: sudo mount -t virtiofs {LINUX_SHARE_TAG} /mnt")
+                "Available in Linux after a one-time setup step.".to_string()
             }
-            (GuestOs::Linux, _) => "Shared with the guest over virtiofs".to_string(),
+            (GuestOs::Linux, _) => "Available inside Linux after you mount it.".to_string(),
             // Windows VMs don't run on the Ferro engine (`VmConfig::engine` gives them Apple's).
             (GuestOs::Windows, Engine::Apple | Engine::Ferro) => {
-                "In the guest, install WinFsp and the VirtIO-FS service from the virtio-win drivers".to_string()
+                "Install the Windows shared-folder support from the optional driver file to use this folder."
+                    .to_string()
             }
             (GuestOs::Windows, Engine::Qemu) => {
-                "Not available for Windows on QEMU yet. Use a network share instead".to_string()
+                "Not available for this Windows setup. Use a network shared folder instead.".to_string()
             }
-            (GuestOs::Macos, _) => "Folders appear in the guest at /Volumes/My Shared Files".to_string(),
+            (GuestOs::Macos, _) => "Find this folder in the virtual machine under Shared Files.".to_string(),
         };
         rows.push(setting_row(
             if c.shared_folders.is_empty() { "No shared folders" } else { "Add another" },
@@ -584,7 +618,7 @@ impl FerroApp {
             )),
             cx,
         ));
-        section("Shared Folders", rows, cx)
+        section("Folders shared with this virtual machine", rows, cx)
     }
 
     fn integration_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -605,15 +639,15 @@ impl FerroApp {
             setting_row("Sound", None, toggle("audio", c.audio, |c, v| c.audio = v, cx), cx),
             setting_row(
                 "Microphone",
-                Some("Give the guest access to this Mac's microphone".into()),
+                Some("Let the virtual machine use this Mac's microphone.".into()),
                 toggle("mic", c.microphone, |c, v| c.microphone = v, cx),
                 cx,
             ),
         ];
         if c.os == GuestOs::Linux && (apple || ferro) {
             rows.push(setting_row(
-                "Clipboard sharing",
-                Some("Needs spice-vdagent installed in the guest".into()),
+                "Copy and paste",
+                Some("Copy text between your Mac and Linux. May need the copy and paste helper inside Linux.".into()),
                 toggle("clipboard", c.clipboard, |c, v| c.clipboard = v, cx),
                 cx,
             ));
@@ -632,13 +666,13 @@ impl FerroApp {
                 }),
             );
             rows.push(setting_row(
-                "Rosetta",
+                "Run Intel Linux apps",
                 Some(match (c.rosetta, self.rosetta_installing()) {
-                    (_, true) => "Installing Rosetta on this Mac…".to_string(),
-                    (true, false) => format!(
-                        "Run x86_64 Linux programs. In the guest: mount -t virtiofs {ROSETTA_TAG} /mnt/rosetta, then register it with binfmt"
-                    ),
-                    (false, false) => "Run x86_64 Linux binaries in this ARM64 guest".to_string(),
+                    (_, true) => "Setting up Apple's Intel app support on this Mac…".to_string(),
+                    (true, false) => "Lets this Apple silicon Linux system run apps made for Intel Macs.".to_string(),
+                    (false, false) => {
+                        "Run apps made for Intel Macs inside this Apple silicon Linux system.".to_string()
+                    }
                 }),
                 control,
                 cx,
@@ -648,7 +682,7 @@ impl FerroApp {
             && unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() }
         {
             rows.push(setting_row(
-                "Nested virtualization",
+                "Run other virtual machines inside this one",
                 Some(
                     if c.os == GuestOs::Windows {
                         "Let this VM run VMs of its own, such as WSL 2 or Hyper-V"
@@ -661,7 +695,7 @@ impl FerroApp {
                 cx,
             ));
         }
-        section("Integration", rows, cx)
+        section("Sharing & devices", rows, cx)
     }
 
     fn location_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -714,10 +748,8 @@ impl FerroApp {
                 )
             });
         setting_row(
-            "Driver ISO",
-            Some(label.unwrap_or_else(|| {
-                "None attached. The virtio-win ISO has Windows drivers for networking and shared folders".into()
-            })),
+            "Windows support file",
+            Some(label.unwrap_or_else(|| "Optional. May help Windows recognize network and shared folders.".into())),
             controls,
             cx,
         )
@@ -728,23 +760,21 @@ impl FerroApp {
         let c = &vm.config;
         let engine = c.engine();
         let mut hint = match (c.arch, engine) {
-            (Arch::X86_64, _) => {
-                "QEMU emulates this x86_64 machine, so it runs much slower than an ARM64 guest".to_string()
-            }
-            (Arch::Arm64, Engine::Apple) => "Apple's Virtualization framework".to_string(),
-            (Arch::Arm64, Engine::Qemu) => "QEMU, accelerated by Hypervisor.framework".to_string(),
+            (Arch::X86_64, _) => "Intel / AMD system. Runs slower on this Mac.".to_string(),
+            (Arch::Arm64, Engine::Apple) => "Recommended for speed. Built into macOS.".to_string(),
+            (Arch::Arm64, Engine::Qemu) => "Supports a wider range of devices and installers.".to_string(),
             (Arch::Arm64, Engine::Ferro) => match c.ferro_vmm_ready() {
-                Ok(()) => "Ferro's own virtual machine monitor, on Hypervisor.framework".to_string(),
-                Err(why) => format!("Ferro's own VMM on Hypervisor.framework · {why}"),
+                Ok(()) => "Experimental mode from Ferro.".to_string(),
+                Err(_) => "Experimental mode is not available right now.".to_string(),
             },
         };
         if engine == Engine::Qemu
             && let Err(why) = manager::qemu_status(c.arch)
         {
-            hint = format!("{hint} · {why}");
+            hint = format!("{hint} This mode is not ready: {why}");
         }
         if vm.status == Status::Suspended {
-            hint = format!("{hint} · discard the saved state to switch");
+            hint = format!("{hint} Close the saved session before switching modes.");
         }
         let locked = vm.status.is_running() || vm.status == Status::Suspended;
         let control = if c.arch == Arch::Arm64 {
@@ -760,13 +790,13 @@ impl FerroApp {
             };
             h_flex()
                 .gap_1()
-                .child(pick("engine-apple", "Apple", Engine::Apple, cx))
-                .child(pick("engine-qemu", "QEMU", Engine::Qemu, cx))
-                .when(c.os == GuestOs::Linux, |d| d.child(pick("engine-ferro", "Ferro", Engine::Ferro, cx)))
+                .child(pick("engine-apple", "Recommended", Engine::Apple, cx))
+                .child(pick("engine-qemu", "More compatible", Engine::Qemu, cx))
+                .when(c.os == GuestOs::Linux, |d| d.child(pick("engine-ferro", "Experimental", Engine::Ferro, cx)))
                 .into_any_element()
         } else {
             div().into_any_element()
         };
-        setting_row("Engine", Some(hint), control, cx)
+        setting_row("Virtual machine mode", Some(hint), control, cx)
     }
 }

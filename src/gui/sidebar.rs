@@ -64,8 +64,8 @@ impl FerroApp {
         let heading = |text: &'static str| {
             div()
                 .px_2()
-                .pt_2()
-                .pb_1p5()
+                .pt_3()
+                .pb_2()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
@@ -74,7 +74,7 @@ impl FerroApp {
         let none = || div().px_2().py_1().text_sm().text_color(theme.muted_foreground);
 
         v_flex()
-            .w(px(260.))
+            .w(px(272.))
             .h_full()
             .flex_shrink_0()
             .bg(theme.sidebar)
@@ -83,21 +83,17 @@ impl FerroApp {
             .child(
                 // Leaves room for the traffic lights in the transparent title bar.
                 h_flex()
-                    .h(px(52.))
+                    .h(px(58.))
                     .pl(px(88.))
                     .pr_3()
                     .justify_between()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(app_icon(18.))
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Ferro"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-                            ),
+                        h_flex().gap_2().child(app_icon(18.)).child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Ferro"))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child("Virtual machines")),
+                        ),
                     )
                     .child(
                         Button::new("sidebar-new")
@@ -116,11 +112,13 @@ impl FerroApp {
                     .overflow_y_scroll()
                     .px_2()
                     .gap_0p5()
-                    .child(heading("VIRTUAL MACHINES"))
+                    .child(heading("Library"))
                     .children(rows)
-                    .when(self.vms.is_empty() && self.jobs.is_empty(), |d| d.child(none().child("None")))
+                    .when(self.vms.is_empty() && self.jobs.is_empty(), |d| {
+                        d.child(none().child("No virtual machines yet"))
+                    })
                     .child(
-                        h_flex().mt_3().justify_between().child(heading("WINDOWS APPS")).child(
+                        h_flex().mt_4().justify_between().child(heading("Windows apps")).child(
                             Button::new("sidebar-new-bottle")
                                 .icon(IconName::Plus)
                                 .ghost()
@@ -129,7 +127,7 @@ impl FerroApp {
                                 .on_click(cx.listener(|this, _, window, cx| this.open_new_bottle(None, window, cx))),
                         ),
                     )
-                    .when(bottle_rows.is_empty(), |d| d.child(none().child("Run .exe files without a VM")))
+                    .when(bottle_rows.is_empty(), |d| d.child(none().child("Run Windows apps without a VM")))
                     .children(bottle_rows),
             )
             .child(
@@ -140,7 +138,18 @@ impl FerroApp {
                     .border_color(theme.sidebar_border)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("This Mac: {}", FerroApp::host_summary())),
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child("This Mac"),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(FerroApp::host_summary())),
+                    ),
             )
     }
 
@@ -164,13 +173,15 @@ impl FerroApp {
         h_flex()
             .id(SharedString::from(id))
             .px_2()
-            .py_1p5()
+            .py_2()
             .gap_2p5()
             .rounded_lg()
             .cursor_pointer()
-            .when(selected, |d| d.bg(theme.sidebar_accent))
+            .border_1()
+            .when(selected, |d| d.border_color(theme.primary.opacity(0.32)).bg(theme.primary.opacity(0.09)))
+            .when(!selected, |d| d.border_color(theme.sidebar_border.opacity(0.18)))
             .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent.opacity(0.5))))
-            .child(icon_tile(icon, 30., cx))
+            .child(icon_tile(icon, 36., cx))
             .child(
                 v_flex()
                     .min_w_0()

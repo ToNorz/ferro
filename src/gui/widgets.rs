@@ -17,28 +17,28 @@ pub fn page(id: impl Into<SharedString>, children: Vec<AnyElement>) -> impl Into
         .id(ElementId::Name(id.into()))
         .size_full()
         .overflow_y_scroll()
-        .child(v_flex().w_full().max_w(px(780.)).mx_auto().px_8().pt_6().pb_12().gap_6().children(children))
+        .child(v_flex().w_full().max_w(px(920.)).mx_auto().px_9().pt_8().pb_12().gap_7().children(children))
 }
 
 /// A titled group of setting rows, drawn as a card.
 pub fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     let count = rows.len();
     v_flex()
-        .gap_2()
+        .gap_2p5()
         .child(
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(title.to_uppercase()),
+                .child(title.to_string()),
         )
         .child(
             v_flex()
                 .overflow_hidden()
-                .rounded_lg()
+                .rounded_xl()
                 .border_1()
                 .border_color(cx.theme().border)
-                .bg(cx.theme().group_box)
+                .bg(cx.theme().group_box.opacity(0.72))
                 .children(rows.into_iter().enumerate().map(move |(i, row)| {
                     div().when(i + 1 < count, |d| d.border_b_1().border_color(cx.theme().border)).child(row)
                 })),
@@ -49,7 +49,7 @@ pub fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement
 pub fn setting_row(label: &str, hint: Option<String>, control: impl IntoElement, cx: &App) -> AnyElement {
     h_flex()
         .px_4()
-        .py_2p5()
+        .py_3()
         .gap_4()
         .justify_between()
         .child(
@@ -137,11 +137,11 @@ pub fn icon_tile(icon: Icon, size: f32, cx: &App) -> impl IntoElement + use<> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(size * 0.24))
-        .bg(cx.theme().secondary)
+        .rounded(px(size * 0.22))
+        .bg(cx.theme().background)
         .border_1()
-        .border_color(cx.theme().border)
-        .child(icon.size(px(size * 0.52)).text_color(cx.theme().foreground))
+        .border_color(cx.theme().border.opacity(0.8))
+        .child(icon.size(px(size * 0.56)).text_color(cx.theme().foreground))
 }
 
 /// The Ferro app icon: the mark on an orange rounded square, drawn like
@@ -245,14 +245,14 @@ impl FerroApp {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
-            .child(app_icon(72.))
-            .child(div().mt_3().text_xl().font_weight(FontWeight::SEMIBOLD).child("No virtual machines"))
+            .gap_3()
+            .child(app_icon(58.))
+            .child(div().mt_3().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Your virtual machines"))
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Install Linux or Windows from an ISO, or macOS from an Apple restore image."),
+                    .child("Create a machine to run another operating system on this Mac."),
             )
             .child(
                 div()

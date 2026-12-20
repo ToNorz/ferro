@@ -8,6 +8,18 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Changed
+
+- **A clearer VM manager.** The library, VM pages and setup screens have a more consistent
+  layout, with larger operating system artwork and a quick view of each VM's CPU, memory
+  and storage.
+- **Simpler setup and settings.** Labels and help text explain choices in everyday terms,
+  including CPU and memory, saved restore points, shared folders and Windows app support.
+- **Try a custom OS.** The Linux setup option now explains how to boot a custom OS from a
+  bootable `.iso` file. Choose Apple silicon or Intel / AMD to match the image.
+
 ## [0.5.1] - 2026-12-13
 
 ### Fixed
@@ -227,7 +239,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/tonorz/ferro/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/tonorz/ferro/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/tonorz/ferro/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tonorz/ferro/compare/v0.3.0...v0.4.0
