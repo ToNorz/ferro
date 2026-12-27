@@ -8,6 +8,20 @@ out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Linux on Apple Virtualization can switch Retina resolution (⌥⌘R) and trackpad
+  scrolling while running. Full screen can capture shortcuts and restore the
+  previous setting on exit.
+- Apple Virtualization and Ferro VMM now offer a fixed memory target per VM.
+
+### Changed
+
+- Automatic memory management ignores brief warnings and keeps a larger share
+  of the guest’s memory available under pressure.
+- Ferro VMM presents frames in sync with the display and releases the guest
+  framebuffer lock before building the image.
+
 ## [0.6.0] - 2026-12-20
 
 ### Changed

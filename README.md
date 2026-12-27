@@ -164,6 +164,7 @@ whether to shut it down, suspend it or force it off.
 | Shortcut | In a VM's window |
 |---|---|
 | ⌃⌘F | Enter or leave full screen |
+| ⌥⌘R | Toggle Retina resolution for Linux on Apple Virtualization |
 | ⌥⌘P | Pause or resume |
 | ⌥⌘Z | Suspend to disk |
 | ⌥⌘S | Shut down (press again to force) |
@@ -171,6 +172,36 @@ whether to shut it down, suspend it or force it off.
 | ⌥⌘K | Capture system keys such as ⌘Tab for the guest (off by default) |
 
 ## Guides
+
+### Linux desktop on Apple Virtualization
+
+Use the VM window’s **View** menu to try these settings for the current session.
+To keep a setting for future starts, use the VM page in the library.
+
+- **Retina Resolution** requests the display’s backing pixels. On a 2× screen, a
+  900 × 540 window requests 1800 × 1080 pixels. Try 200% scaling in Linux for
+  readable text. This draws four times as many pixels, which may slow down a
+  software renderer. Press ⌥⌘R again for standard resolution. Some guests ignore
+  resize requests, especially during installation.
+- **Trackpad Scrolling** converts two-finger motion, including momentum, into
+  horizontal and vertical wheel steps. Try it if scrolling skips or jumps. Physical
+  mouse wheel events still go straight to the guest. Linux sees a USB pointer.
+- **Capture shortcuts in full screen** on the VM page sends system shortcuts to
+  Linux when you enter full screen. Move the pointer to the top and choose
+  **Machine → Capture System Keys** to release them. Leaving full screen restores
+  the previous capture setting.
+
+### Memory on Apple Virtualization and Ferro VMM
+
+Automatic memory management waits for two consecutive warnings before asking the
+guest to release memory. It keeps at least 75% of the configured target under
+ordinary pressure. Critical pressure triggers an immediate request and allows a
+50% floor. The target never goes below 1 GB for guests configured with at least
+1 GB. These are requests to the guest driver.
+
+**Performance → Fixed memory** keeps the full target. Leave enough memory for
+macOS and other apps. On an 8 GB Mac, try one 4 GB VM with automatic management
+first. Fixed memory can increase swapping on the Mac.
 
 ### Windows tips
 
@@ -280,7 +311,7 @@ it yet.
   `sudo fstrim -av` in the guest (or its weekly `fstrim.timer`) the space of deleted files
   goes back to the Mac.
 - Memory the guest frees goes back to macOS within seconds (the guest's `virtio_balloon`
-  driver reports it), and when macOS runs short of memory the guest is asked to give up
+  driver reports it). With automatic memory management, macOS can also ask it to give up
   more, dropping its disk cache first, as on the Apple engine.
 - With networking on, the guest gets a virtio network card on a private NAT, like the QEMU
   engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
@@ -379,6 +410,7 @@ src/
     widgets.rs    Setting cards, steppers, banners, progress page
   manager.rs    VM operations: create, start, signal, clone, delete, resize, snapshots, IP lookup
   machine.rs    VmConfig -> VZVirtualMachineConfiguration (all the virtual devices)
+  scroll.rs     Converts trackpad motion into Linux wheel events
   runner.rs     Runs one VM: AppKit window, full screen, menus, memory balloon, suspend/resume
   memory_watch.rs  Shrinks and grows a VM's memory balloon as macOS needs memory (both own engines)
   macos.rs      macOS guests: restore image download, platform setup, installer, progress protocol

@@ -22,6 +22,7 @@ mod memory_watch;
 mod pe;
 mod qemu;
 mod runner;
+mod scroll;
 mod update;
 mod util;
 mod vmm_engine;

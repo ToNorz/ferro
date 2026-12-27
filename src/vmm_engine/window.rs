@@ -1,17 +1,16 @@
 //! The Ferro engine's VM window: shows the guest's [`Screen`] and sends the keyboard and
 //! mouse to the guest's virtio keyboard and tablet.
 //!
-//! The VM runs on a thread of its own; the main thread runs AppKit. The view polls the
-//! screen's generation 60 times a second and, when it changed, hands the frame to its
+//! The VM runs on a thread of its own; the main thread runs AppKit. A display link checks the
+//! screen's generation at refresh time and, when it changed, hands the frame to its
 //! layer as a `CGImage`. The guest's resolution follows the window: one guest pixel per
-//! point, as the Apple engine does for Linux guests.
+//! point, like the default on the Apple engine.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use ferro_vmm::display::{MouseButton, POINTER_MAX, Screen};
 use objc2::rc::Retained;
@@ -28,19 +27,16 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSTimer,
+    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes,
+    NSSize,
 };
 
 use super::keymap;
 use super::splash::Splash;
 use super::{Control, status};
 use crate::fullscreen;
+use crate::scroll::Scroll;
 use crate::util::ns_str;
-
-/// How often the view checks for a new frame.
-const FRAME_INTERVAL: f64 = 1.0 / 60.0;
-/// Trackpad scroll distance, in points, that counts as one wheel notch.
-const POINTS_PER_NOTCH: f64 = 24.0;
 
 /// Run the window on this (the main) thread until the process exits. `name` is the VM's.
 pub fn run(mtm: MainThreadMarker, name: String, screen: Screen, control: Arc<Control>) -> ! {
@@ -76,7 +72,7 @@ pub struct ViewIvars {
     /// Linux key codes currently held down, released when the window loses focus.
     held: RefCell<BTreeSet<u16>>,
     /// Trackpad scrolling not yet amounting to a whole notch.
-    scroll_rest: Cell<(f64, f64)>,
+    scroll_rest: Cell<Scroll>,
 }
 
 define_class!(
@@ -186,7 +182,7 @@ impl GuestView {
             control,
             shown: Cell::new(u64::MAX),
             held: RefCell::new(BTreeSet::new()),
-            scroll_rest: Cell::new((0.0, 0.0)),
+            scroll_rest: Cell::default(),
         });
         let view: Retained<GuestView> = unsafe { msg_send![super(this), init] };
         view.setWantsLayer(true);
@@ -214,6 +210,7 @@ impl GuestView {
     /// Let go of every key, so none stays stuck down in the guest after the window loses
     /// focus mid-press (say, for ⌘-Tab).
     fn release_all(&self) {
+        self.ivars().scroll_rest.set(Scroll::default());
         let held = std::mem::take(&mut *self.ivars().held.borrow_mut());
         self.ivars().control.with_handle(|h| held.iter().for_each(|&code| h.key(code, false)));
     }
@@ -251,21 +248,16 @@ impl GuestView {
     }
 
     fn scroll(&self, event: &NSEvent) {
-        let (mut dx, mut dy) = (event.scrollingDeltaX(), event.scrollingDeltaY());
-        if event.hasPreciseScrollingDeltas() {
-            // Trackpads report points: add them up into notches.
-            let (rx, ry) = self.ivars().scroll_rest.get();
-            dx = (dx + rx * POINTS_PER_NOTCH) / POINTS_PER_NOTCH;
-            dy = (dy + ry * POINTS_PER_NOTCH) / POINTS_PER_NOTCH;
-            self.ivars().scroll_rest.set((dx.fract(), dy.fract()));
-            dx = dx.trunc();
-            dy = dy.trunc();
+        let (dx, dy) = if event.hasPreciseScrollingDeltas() {
+            let mut rest = self.ivars().scroll_rest.get();
+            let steps = rest.steps(event);
+            self.ivars().scroll_rest.set(rest);
+            steps
         } else {
-            dx = dx.round();
-            dy = dy.round();
-        }
+            (event.scrollingDeltaX().round() as i32, event.scrollingDeltaY().round() as i32)
+        };
         // macOS: positive is content moving right/down; Linux: positive is wheel right/up.
-        let (dx, dy) = (-dx as i32, dy as i32);
+        let dx = dx.saturating_neg();
         if dx != 0 || dy != 0 {
             self.ivars().control.with_handle(|h| h.scroll(dx, dy));
         }
@@ -278,22 +270,23 @@ impl GuestView {
         if self.ivars().shown.replace(generation) == generation {
             return;
         }
-        let image = screen.with_frame(|f| {
-            if f.width == 0 || f.height == 0 {
-                return None;
-            }
-            let data = CFData::from_bytes(&f.pixels);
+        // Copy the pixels while locked, then let the guest produce its next
+        // frame while Core Graphics builds the image.
+        let frame = screen.with_frame(|f| {
+            (f.width != 0 && f.height != 0).then(|| (f.width, f.height, f.stride(), CFData::from_bytes(&f.pixels)))
+        });
+        let image = frame.and_then(|(width, height, stride, data)| {
             let provider = CGDataProvider::with_cf_data(Some(&data))?;
             let space = CGColorSpace::new_device_rgb()?;
             let info = CGBitmapInfo(CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::NoneSkipFirst.0);
             // SAFETY: the provider holds width * height * 4 bytes in the described layout.
             unsafe {
                 CGImage::new(
-                    f.width as usize,
-                    f.height as usize,
+                    width as usize,
+                    height as usize,
                     8,
                     32,
-                    f.stride(),
+                    stride,
                     Some(&space),
                     info,
                     Some(&provider),
@@ -423,6 +416,16 @@ define_class!(
     }
 
     impl Controller {
+        #[unsafe(method(ferroDisplayFrame:))]
+        fn display_frame(&self, _link: &objc2_quartz_core::CADisplayLink) {
+            if let Some(view) = self.ivars().view.get() {
+                view.refresh();
+            }
+            if let Some(splash) = self.ivars().splash.get() {
+                splash.update(self.ivars().screen.splash());
+            }
+        }
+
         #[unsafe(method(ferroShutdown:))]
         fn action_shutdown(&self, _sender: Option<&AnyObject>) {
             self.ivars().control.shutdown();
@@ -529,16 +532,14 @@ impl Controller {
     }
 
     fn start_refresh(&self) {
-        let Some(view) = self.ivars().view.get().cloned() else { return };
-        let splash = self.ivars().splash.get().cloned();
-        let screen = self.ivars().screen.clone();
-        let block = RcBlock::new(move |_timer| {
-            view.refresh();
-            if let Some(splash) = &splash {
-                splash.update(screen.splash());
-            }
-        });
-        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(FRAME_INTERVAL, true, &block) };
+        let Some(view) = self.ivars().view.get() else { return };
+        // Follow the view across displays and keep presenting during event tracking.
+        // SAFETY: ferroDisplayFrame: takes the display link on the main thread.
+        // The run loop retains the link for the lifetime of this one-window process.
+        unsafe {
+            let link = view.displayLinkWithTarget_selector(self, sel!(ferroDisplayFrame:));
+            link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
+        }
     }
 
     fn prompt_close(&self) {

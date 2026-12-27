@@ -438,7 +438,9 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     // So does the memory balloon, which gives memory back to macOS: memory the guest frees, and
     // more when macOS runs short.
     let balloon = BalloonControl::new();
-    start_memory_watch(control.clone(), balloon.clone(), cfg.memory_mib << 20)?;
+    if !cfg.fixed_memory {
+        start_memory_watch(control.clone(), balloon.clone(), cfg.memory_mib << 20)?;
+    }
     if headless {
         start_stdin_thread(control.clone())?;
         if let Some(clipboard) = &clipboard {

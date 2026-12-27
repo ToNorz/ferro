@@ -50,8 +50,10 @@ pub fn balloon_move(full: u64, current: u64, free_pct: i32, pressure: i32) -> Ba
     const MIB: u64 = 1 << 20;
     // Small steps let the guest drop disk cache first instead of losing memory it is using.
     let step = (full / 8).max(256 * MIB);
-    // The guest can't tell us what it needs, so never squeeze it below this.
-    let floor = (full / 4).max(full.min(1 << 30)) & !(MIB - 1);
+    // Leave room for an interactive desktop. Only critical pressure warrants
+    // asking for more than a quarter of the guest's memory.
+    let reserve = if pressure >= PRESSURE_CRITICAL { full / 2 } else { full - full / 4 };
+    let floor = reserve.max(full.min(1 << 30)).next_multiple_of(MIB).min(full);
     let current = current.min(full);
     let tight = pressure >= PRESSURE_WARN || free_pct < FREE_PCT_LOW;
     let roomy = pressure < PRESSURE_WARN && free_pct >= FREE_PCT_HIGH;
@@ -69,19 +71,32 @@ pub fn balloon_move(full: u64, current: u64, free_pct: i32, pressure: i32) -> Ba
 #[derive(Default)]
 pub struct MemoryWatch {
     calm: u32,
+    warned: bool,
 }
 
 impl MemoryWatch {
     /// For a guest with `full` bytes of memory that may now keep `current`: the new amount it
     /// may keep, and why, or `None` to leave it.
     pub fn tick(&mut self, full: u64, current: u64) -> Option<(u64, String)> {
-        let free_pct = host_free_percent();
-        match balloon_move(full, current, free_pct, host_memory_pressure()) {
+        self.sample(full, current, host_free_percent(), host_memory_pressure())
+    }
+
+    fn sample(&mut self, full: u64, current: u64, free_pct: i32, pressure: i32) -> Option<(u64, String)> {
+        let action = balloon_move(full, current, free_pct, pressure);
+        // Ignore an isolated warning. Critical pressure must be acted on immediately.
+        let warned = std::mem::replace(&mut self.warned, matches!(action, BalloonMove::Shrink(_)));
+        match action {
             BalloonMove::Shrink(target) => {
                 self.calm = 0;
+                if !warned && pressure < PRESSURE_CRITICAL {
+                    return None;
+                }
                 Some((
                     target,
-                    format!("macOS has {free_pct}% memory free; asking the guest to shrink to {} MiB", target >> 20),
+                    format!(
+                        "host pressure {pressure}, {free_pct}% free, requesting {} MiB for the guest",
+                        target >> 20
+                    ),
                 ))
             }
             BalloonMove::Grow(target) => {
@@ -118,8 +133,25 @@ mod tests {
         assert_eq!(balloon_move(8 * GIB, 8 * GIB, 10, 1), BalloonMove::Shrink(7 * GIB));
         assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, PRESSURE_WARN), BalloonMove::Shrink(7 * GIB));
         assert_eq!(balloon_move(8 * GIB, 8 * GIB, 50, PRESSURE_CRITICAL), BalloonMove::Shrink(6 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 2 * GIB + GIB / 2, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(2 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 2 * GIB, 5, PRESSURE_CRITICAL), BalloonMove::Hold);
+        assert_eq!(balloon_move(8 * GIB, 4 * GIB + GIB / 2, 5, PRESSURE_CRITICAL), BalloonMove::Shrink(4 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 4 * GIB, 5, PRESSURE_CRITICAL), BalloonMove::Hold);
+    }
+
+    #[test]
+    fn short_pressure_spikes_do_not_churn_the_desktop() {
+        let mut watch = MemoryWatch::default();
+        let full = 4 * GIB;
+        for pressure in [PRESSURE_WARN, 1, PRESSURE_WARN] {
+            assert!(watch.sample(full, full, 42, pressure).is_none());
+        }
+        assert_eq!(watch.sample(full, full, 42, PRESSURE_WARN).unwrap().0, 7 * GIB / 2);
+        assert_eq!(watch.sample(full, 7 * GIB / 2, 42, PRESSURE_WARN).unwrap().0, 3 * GIB);
+        assert!(watch.sample(full, 3 * GIB, 42, PRESSURE_WARN).is_none());
+        assert_eq!(watch.sample(full, 3 * GIB, 42, PRESSURE_CRITICAL).unwrap().0, 2 * GIB);
+        for _ in 1..CALM_TICKS {
+            assert!(watch.sample(full, 2 * GIB, 42, 1).is_none());
+        }
+        assert_eq!(watch.sample(full, 2 * GIB, 42, 1).unwrap().0, 5 * GIB / 2);
     }
 
     #[test]
@@ -133,6 +165,6 @@ mod tests {
     fn grows_back_in_steps() {
         assert_eq!(balloon_move(8 * GIB, 2 * GIB, 40, 1), BalloonMove::Grow(3 * GIB));
         assert_eq!(balloon_move(8 * GIB, 7 * GIB + GIB / 2, 40, 1), BalloonMove::Grow(8 * GIB));
-        assert_eq!(balloon_move(8 * GIB, 6 * GIB, 40, PRESSURE_WARN), BalloonMove::Shrink(5 * GIB));
+        assert_eq!(balloon_move(8 * GIB, 6 * GIB, 40, PRESSURE_WARN), BalloonMove::Hold);
     }
 }

@@ -21,6 +21,7 @@ use objc2_app_kit::{
     NSBackingStoreType, NSBox, NSEvent, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem, NSMenuItemValidation,
     NSScreen, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
+use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
 use objc2_foundation::{
     MainThreadMarker, NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSSize, NSTimer,
 };
@@ -31,6 +32,7 @@ use crate::config::{Engine, GuestOs};
 use crate::fullscreen;
 use crate::machine::{self, BuildOptions, Console};
 use crate::memory_watch::{MemoryWatch, TICK};
+use crate::scroll::Scroll;
 use crate::util::{completion_result, ns_error, ns_str};
 
 pub struct RunOptions {
@@ -253,7 +255,11 @@ pub struct Ivars {
     hint: OnceCell<Retained<NSBox>>,
     shutdown_requested: Cell<bool>,
     last_state: Cell<isize>,
-    /// Memory-watch ticks in a row where the host could spare more memory for the guest.
+    // Live View menu overrides are local to this session.
+    linux_retina: Cell<bool>,
+    trackpad_scroll: Cell<bool>,
+    scroll: Cell<Scroll>,
+    capture_before_full_screen: Cell<Option<bool>>,
     memory_watch: std::cell::RefCell<MemoryWatch>,
 }
 
@@ -316,15 +322,37 @@ define_class!(
             self.fit_guest_display();
         }
 
+        #[unsafe(method(windowDidChangeBackingProperties:))]
+        fn window_did_change_backing(&self, _notification: &NSNotification) {
+            if self.ivars().linux_retina.get() {
+                self.fit_guest_display();
+            }
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _notification: &NSNotification) {
+            self.ivars().scroll.set(Scroll::default());
+        }
+
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
             self.fit_guest_display();
+            let ivars = self.ivars();
+            if ivars.bundle.config.os == GuestOs::Linux && ivars.bundle.config.capture_full_screen
+                && let Some(view) = ivars.view.get()
+            {
+                ivars.capture_before_full_screen.set(Some(self.capturing_keys()));
+                unsafe { view.setCapturesSystemKeys(true) };
+            }
             self.enforce_full_screen_options();
             self.show_full_screen_hint();
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
         fn window_did_exit_full_screen(&self, _notification: &NSNotification) {
+            if let (Some(before), Some(view)) = (self.ivars().capture_before_full_screen.take(), self.ivars().view.get()) {
+                unsafe { view.setCapturesSystemKeys(before) };
+            }
             self.fit_guest_display();
         }
 
@@ -389,6 +417,18 @@ define_class!(
             self.suspend();
         }
 
+        #[unsafe(method(ferroToggleRetina:))]
+        fn action_retina(&self, _sender: Option<&AnyObject>) {
+            self.toggle_retina();
+        }
+
+        #[unsafe(method(ferroToggleScroll:))]
+        fn action_scroll(&self, _sender: Option<&AnyObject>) {
+            let enabled = &self.ivars().trackpad_scroll;
+            enabled.set(!enabled.get());
+            self.ivars().scroll.set(Scroll::default());
+        }
+
         #[unsafe(method(ferroToggleCaptureKeys:))]
         fn action_toggle_capture(&self, _sender: Option<&AnyObject>) {
             self.toggle_capture_keys();
@@ -406,6 +446,10 @@ impl Controller {
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             vm,
+            linux_retina: Cell::new(bundle.config.os == GuestOs::Linux && bundle.config.linux_retina),
+            trackpad_scroll: Cell::new(bundle.config.os == GuestOs::Linux && bundle.config.trackpad_scroll),
+            scroll: Cell::default(),
+            capture_before_full_screen: Cell::new(None),
             bundle,
             opts,
             can_save,
@@ -436,6 +480,14 @@ impl Controller {
             }
             if action == sel!(ferroSuspend:) {
                 return self.ivars().can_save && (vm.canPause() || self.state() == VZVirtualMachineState::Paused);
+            }
+            if action == sel!(ferroToggleRetina:) {
+                item.setState(self.ivars().linux_retina.get() as isize);
+                return self.state() == VZVirtualMachineState::Running;
+            }
+            if action == sel!(ferroToggleScroll:) {
+                item.setState(self.ivars().trackpad_scroll.get() as isize);
+                return true;
             }
             if action == sel!(ferroToggleCaptureKeys:) {
                 let on = self.ivars().view.get().is_some_and(|v| v.capturesSystemKeys());
@@ -638,6 +690,13 @@ impl Controller {
             };
             let full = this.ivars().bundle.config.memory_mib << 20;
             let current = unsafe { balloon.targetVirtualMachineMemorySize() };
+            if this.ivars().bundle.config.fixed_memory {
+                // A suspended VM may still have a reduced target on resume.
+                if current != full {
+                    unsafe { balloon.setTargetVirtualMachineMemorySize(full) };
+                }
+                return;
+            }
             let Some((target, why)) = this.ivars().memory_watch.borrow_mut().tick(full, current) else { return };
             status(&why);
             unsafe { balloon.setTargetVirtualMachineMemorySize(target) };
@@ -651,11 +710,9 @@ impl Controller {
         let display = &ivars.bundle.config.display;
 
         // macOS guests render at Retina density, so one guest pixel maps to one screen pixel.
-        // Linux installers and desktops don't scale themselves up, so there one guest pixel
-        // maps to one point; otherwise text comes out half size on a Retina screen.
+        // Keep Linux window geometry stable when the user switches pixel density.
         let screen = NSScreen::mainScreen(mtm);
-        let scale =
-            if self.retina_guest() { screen.as_ref().map(|s| s.backingScaleFactor()).unwrap_or(2.0) } else { 1.0 };
+        let scale = if self.mac_guest() { screen.as_ref().map(|s| s.backingScaleFactor()).unwrap_or(2.0) } else { 1.0 };
         let mut size = NSSize::new(display.width as f64 / scale, display.height as f64 / scale);
         if let Some(screen) = &screen {
             let visible = screen.visibleFrame().size;
@@ -685,9 +742,9 @@ impl Controller {
             // Off by default: while it's on, the view takes shortcuts like ⌃⌘F before
             // Ferro sees them. Machine ▸ Capture System Keys turns it on.
             view.setCapturesSystemKeys(false);
-            // Resize the guest display to follow the window. The view does this in screen
-            // pixels, which suits only Retina guests; fit_guest_display does it in points.
-            view.setAutomaticallyReconfiguresDisplay(self.retina_guest());
+            // Mac guests follow the view automatically. Linux switches between
+            // points and backing pixels at runtime, after live resizing ends.
+            view.setAutomaticallyReconfiguresDisplay(self.mac_guest());
         }
         // The VM view fills a container so the full screen hint can sit on top of it.
         let container = NSView::new(mtm);
@@ -702,6 +759,10 @@ impl Controller {
         container.addSubview(&hint);
         ivars.hint.set(hint).ok();
         self.watch_shortcuts();
+        if ivars.bundle.config.os == GuestOs::Linux {
+            window.setAcceptsMouseMovedEvents(true);
+            self.watch_scroll();
+        }
         window.makeFirstResponder(Some(&view));
         window.center();
         window.makeKeyAndOrderFront(None);
@@ -711,29 +772,57 @@ impl Controller {
         ivars.view.set(view).ok();
     }
 
-    /// Whether the guest renders at Retina density (pixels per inch in its display config).
-    fn retina_guest(&self) -> bool {
+    fn mac_guest(&self) -> bool {
         self.ivars().bundle.config.os == GuestOs::Macos
     }
 
-    /// Non-Retina guests: resize the guest display to the window's size in points.
-    fn fit_guest_display(&self) {
-        if self.retina_guest() || self.state() != VZVirtualMachineState::Running {
+    fn toggle_retina(&self) {
+        if self.ivars().bundle.config.os != GuestOs::Linux || self.state() != VZVirtualMachineState::Running {
             return;
         }
-        let Some(view) = self.ivars().view.get() else { return };
+        let enabled = &self.ivars().linux_retina;
+        let previous = enabled.replace(!enabled.get());
+        let accepted = self.fit_guest_display();
+        if !accepted {
+            enabled.set(previous);
+        }
+        if let (Some(hint), Some(view)) = (self.ivars().hint.get(), self.ivars().view.get()) {
+            let text = if !accepted {
+                "Couldn’t resize the display. Try a smaller window."
+            } else if enabled.get() {
+                "Retina resolution · Try 200% scaling in Linux"
+            } else {
+                "Standard resolution"
+            };
+            fullscreen::show_hint(hint, text, view.bounds());
+        }
+    }
+
+    /// A point on a Retina display typically spans two backing pixels per axis.
+    /// Use the actual view so external displays and full screen follow their own scale.
+    fn fit_guest_display(&self) -> bool {
+        if self.mac_guest() || self.state() != VZVirtualMachineState::Running {
+            return false;
+        }
+        let Some(view) = self.ivars().view.get() else { return false };
         let size = view.bounds().size;
+        let size = if self.ivars().linux_retina.get() { view.convertSizeToBacking(size) } else { size };
         let size = NSSize::new(size.width.round(), size.height.round());
         unsafe {
             let devices = self.ivars().vm.graphicsDevices();
-            let Some(display) = devices.firstObject().and_then(|d| d.displays().firstObject()) else { return };
+            let Some(display) = devices.firstObject().and_then(|d| d.displays().firstObject()) else { return false };
             let current = display.sizeInPixels();
-            if size.width < 1.0 || (current.width == size.width && current.height == size.height) {
-                return;
+            if size.width < 1.0 || size.height < 1.0 {
+                return false;
+            }
+            if current == size {
+                return true;
             }
             if let Err(e) = display.reconfigureWithSizeInPixels_error(size) {
                 status(&format!("couldn't resize the guest display: {:#}", ns_error(&e)));
+                return false;
             }
+            true
         }
     }
 
@@ -782,6 +871,44 @@ impl Controller {
         }
     }
 
+    /// Only convert precise scrolls over the guest. Deliver directly to the VM
+    /// view, never to the system event queue or to another window.
+    fn watch_scroll(&self) {
+        let this = self.retain();
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            let e = unsafe { event.as_ref() };
+            let ivars = this.ivars();
+            if !ivars.trackpad_scroll.get() || !e.hasPreciseScrollingDeltas() {
+                return event.as_ptr();
+            }
+            let (Some(window), Some(view)) = (ivars.window.get(), ivars.view.get()) else { return event.as_ptr() };
+            if !window.isKeyWindow()
+                || e.windowNumber() != window.windowNumber()
+                || !view.mouse_inRect(view.convertPoint_fromView(e.locationInWindow(), None), view.bounds())
+            {
+                return event.as_ptr();
+            }
+            let mut scroll = ivars.scroll.get();
+            let (dx, dy) = scroll.steps(e);
+            ivars.scroll.set(scroll);
+            if dx == 0 && dy == 0 {
+                return std::ptr::null_mut();
+            }
+            let Some(wheel) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, dy, dx, 0) else {
+                return event.as_ptr();
+            };
+            if let Some(original) = e.CGEvent() {
+                CGEvent::set_location(Some(&wheel), CGEvent::location(Some(&original)));
+                CGEvent::set_flags(Some(&wheel), CGEvent::flags(Some(&original)));
+                CGEvent::set_timestamp(Some(&wheel), CGEvent::timestamp(Some(&original)));
+            }
+            let Some(lines) = NSEvent::eventWithCGEvent(&wheel) else { return event.as_ptr() };
+            view.scrollWheel(&lines);
+            std::ptr::null_mut()
+        });
+        unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &block) };
+    }
+
     /// Handle the window's shortcuts before the VM view sees them: the view passes
     /// key combinations to the guest, so menu key equivalents alone don't fire.
     fn watch_shortcuts(&self) {
@@ -793,21 +920,33 @@ impl Controller {
                 | NSEventModifierFlags::Command
                 | NSEventModifierFlags::Shift;
             let mods = e.modifierFlags() & relevant;
-            let key = e.charactersIgnoringModifiers().map(|c| c.to_string().to_lowercase()).unwrap_or_default();
             let ctrl_cmd = NSEventModifierFlags::Control | NSEventModifierFlags::Command;
             let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
+            // The common path is typing in the guest. Avoid allocating a String per key.
+            if mods != ctrl_cmd && mods != opt_cmd {
+                return event.as_ptr();
+            }
+            if !this.ivars().window.get().is_some_and(|w| w.isKeyWindow() && w.windowNumber() == e.windowNumber()) {
+                return event.as_ptr();
+            }
+            let key = e.charactersIgnoringModifiers().map(|c| c.to_string().to_lowercase()).unwrap_or_default();
             let action: Option<fn(&Controller)> = match key.as_str() {
                 "f" if mods == ctrl_cmd => Some(Controller::toggle_full_screen),
                 "p" if mods == opt_cmd => Some(Controller::toggle_pause),
                 "z" if mods == opt_cmd => Some(Controller::suspend),
                 "s" if mods == opt_cmd => Some(Controller::request_shutdown),
                 "." if mods == opt_cmd => Some(Controller::force_stop),
+                "r" if mods == opt_cmd && this.ivars().bundle.config.os == GuestOs::Linux => {
+                    Some(Controller::toggle_retina)
+                }
                 "k" if mods == opt_cmd => Some(Controller::toggle_capture_keys),
                 _ => None,
             };
             match action {
                 Some(action) => {
-                    action(&this);
+                    if !e.isARepeat() {
+                        action(&this);
+                    }
                     std::ptr::null_mut()
                 }
                 None => event.as_ptr(),
@@ -867,16 +1006,25 @@ impl Controller {
                 item("Capture System Keys", Some(sel!(ferroToggleCaptureKeys:)), "k", cmd_opt, true),
             ],
         ));
-        main.addItem(&submenu(
-            "View",
-            vec![item(
-                "Enter Full Screen",
-                Some(sel!(toggleFullScreen:)),
-                "f",
-                NSEventModifierFlags::Command | NSEventModifierFlags::Control,
-                false,
-            )],
-        ));
+        let mut view_items = vec![item(
+            "Enter Full Screen",
+            Some(sel!(toggleFullScreen:)),
+            "f",
+            NSEventModifierFlags::Command | NSEventModifierFlags::Control,
+            false,
+        )];
+        if self.ivars().bundle.config.os == GuestOs::Linux {
+            view_items.push(NSMenuItem::separatorItem(mtm));
+            view_items.push(item("Retina Resolution", Some(sel!(ferroToggleRetina:)), "r", cmd_opt, true));
+            view_items.push(item(
+                "Trackpad Scrolling",
+                Some(sel!(ferroToggleScroll:)),
+                "",
+                NSEventModifierFlags::empty(),
+                true,
+            ));
+        }
+        main.addItem(&submenu("View", view_items));
         main.addItem(&submenu("Window", vec![item("Minimize", Some(sel!(performMiniaturize:)), "m", cmd, false)]));
         NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
     }

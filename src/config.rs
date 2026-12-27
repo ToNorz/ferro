@@ -123,7 +123,13 @@ pub struct VmConfig {
     pub engine_choice: Engine,
     pub cpus: usize,
     pub memory_mib: u64,
+    /// Keep the balloon at the configured memory size even under host pressure.
+    pub fixed_memory: bool,
     pub display: Display,
+    /// Apple engine Linux window preferences. These do not change the virtual hardware.
+    pub linux_retina: bool,
+    pub trackpad_scroll: bool,
+    pub capture_full_screen: bool,
     pub network: NetworkMode,
     /// Stable MAC address so the guest keeps its DHCP lease across boots.
     pub mac_address: Option<String>,
@@ -153,7 +159,11 @@ impl Default for VmConfig {
             engine_choice: Engine::Apple,
             cpus: 2,
             memory_mib: 4096,
+            fixed_memory: false,
             display: Display::default(),
+            linux_retina: false,
+            trackpad_scroll: false,
+            capture_full_screen: false,
             network: NetworkMode::Nat,
             mac_address: None,
             shared_folders: Vec::new(),
@@ -209,6 +219,21 @@ mod tests {
         assert_eq!(cfg.arch, Arch::Arm64);
         assert_eq!(cfg.engine(), Engine::Apple);
         assert!(cfg.driver_iso.is_none());
+        assert!(!cfg.fixed_memory && !cfg.linux_retina && !cfg.trackpad_scroll && !cfg.capture_full_screen);
+    }
+
+    #[test]
+    fn desktop_preferences_survive_restart() {
+        let cfg = VmConfig {
+            fixed_memory: true,
+            linux_retina: true,
+            trackpad_scroll: true,
+            capture_full_screen: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let read: VmConfig = serde_json::from_str(&saved).unwrap();
+        assert!(read.fixed_memory && read.linux_retina && read.trackpad_scroll && read.capture_full_screen);
     }
 
     #[test]

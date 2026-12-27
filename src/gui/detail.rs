@@ -273,32 +273,54 @@ impl FerroApp {
                 }))
         }));
 
-        section(
-            "Performance",
-            vec![
-                setting_row("CPU cores", Some(format!("This Mac has {host_cpus}")), cpus, cx),
-                setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
+        let mut rows = vec![
+            setting_row("CPU cores", Some(format!("This Mac has {host_cpus}")), cpus, cx),
+            setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
+            setting_row(
+                "Storage",
+                Some(format!(
+                    "{} of {} used · {} free on this Mac{}",
+                    format_size(vm.disk_usage),
+                    format_size(vm.disk_size),
+                    format_size(crate::bundle::free_space()),
+                    if running { " · shut down to grow it" } else { "" }
+                )),
+                disk,
+                cx,
+            ),
+            setting_row(
+                "Screen size",
+                Some("Starting size. The screen adjusts when you resize the window.".into()),
+                display,
+                cx,
+            ),
+        ];
+        if c.engine() != Engine::Qemu {
+            let n = name.clone();
+            rows.insert(
+                2,
                 setting_row(
-                    "Storage",
-                    Some(format!(
-                        "{} of {} used · {} free on this Mac{}",
-                        format_size(vm.disk_usage),
-                        format_size(vm.disk_size),
-                        format_size(crate::bundle::free_space()),
-                        if running { " · shut down to grow it" } else { "" }
-                    )),
-                    disk,
+                    "Fixed memory",
+                    Some("Keep the full allocation when macOS needs memory. Leave enough for your Mac.".into()),
+                    Switch::new("fixed-memory").checked(c.fixed_memory).on_click(
+                        cx.listener(move |this, on: &bool, _, cx| this.edit(&n, |c| c.fixed_memory = *on, cx)),
+                    ),
                     cx,
                 ),
-                setting_row(
-                    "Screen size",
-                    Some("Starting size. The screen adjusts when you resize the window.".into()),
-                    display,
-                    cx,
-                ),
-            ],
-            cx,
-        )
+            );
+        }
+        if c.os == GuestOs::Linux && c.engine() == Engine::Apple {
+            let n = name.clone();
+            rows.push(setting_row(
+                "Retina resolution",
+                Some("Sharper text at a higher graphics cost. Try 200% scaling in Linux. Toggle live in View.".into()),
+                Switch::new("linux-retina")
+                    .checked(c.linux_retina)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.edit(&n, |c| c.linux_retina = *on, cx))),
+                cx,
+            ));
+        }
+        section("Performance", rows, cx)
     }
 
     fn boot_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -653,6 +675,21 @@ impl FerroApp {
             ));
         }
         if linux {
+            rows.push(setting_row(
+                "Trackpad scrolling",
+                Some("Accumulate small two-finger movements into wheel steps for Linux. Toggle live in View.".into()),
+                toggle("trackpad-scroll", c.trackpad_scroll, |c, v| c.trackpad_scroll = v, cx),
+                cx,
+            ));
+            rows.push(setting_row(
+                "Capture shortcuts in full screen",
+                Some(
+                    "Send system shortcuts to Linux on entry. Use Machine → Capture System Keys to release them."
+                        .into(),
+                ),
+                toggle("capture-full-screen", c.capture_full_screen, |c, v| c.capture_full_screen = v, cx),
+                cx,
+            ));
             let availability = machine::rosetta_availability();
             let name = vm.name.clone();
             // Turning it on installs Rosetta on the Mac first if it isn't there yet.
