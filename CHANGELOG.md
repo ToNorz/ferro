@@ -8,6 +8,8 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Added
 
 - Linux on Apple Virtualization can switch Retina resolution (⌥⌘R) and trackpad
@@ -253,7 +255,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/tonorz/ferro/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/tonorz/ferro/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/tonorz/ferro/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/tonorz/ferro/compare/v0.4.0...v0.5.0
