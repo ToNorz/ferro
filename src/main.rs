@@ -19,6 +19,7 @@ mod machine;
 mod macos;
 mod manager;
 mod memory_watch;
+mod network;
 mod pe;
 mod qemu;
 mod runner;

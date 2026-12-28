@@ -118,9 +118,9 @@ pub fn run(bundle: Bundle, opts: RunOptions) -> Result<()> {
     let lock = bundle.lock()?;
 
     let console = if opts.headless { Console::Stdio { read_fd: start_stdin_pump()? } } else { Console::LogFile };
-    let config = machine::build(&bundle, &BuildOptions { console, iso: opts.iso.clone() })?;
-    let can_save = unsafe { config.validateSaveRestoreSupportWithError() }.is_ok();
-    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+    let machine = machine::build(&bundle, &BuildOptions { console, iso: opts.iso.clone() })?;
+    let can_save = unsafe { machine.config.validateSaveRestoreSupportWithError() }.is_ok();
+    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &machine.config) };
 
     let headless = opts.headless;
     let controller = Controller::new(mtm, vm, bundle, opts, can_save);

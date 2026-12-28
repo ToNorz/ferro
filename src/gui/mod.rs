@@ -237,6 +237,8 @@ pub struct FerroApp {
     /// Whether the last Rosetta install failed (or its license was declined), so it's only
     /// tried again when someone asks.
     pub rosetta_failed: bool,
+    network_busy: bool,
+    network_helpers: Vec<crate::network::Helper>,
     rosetta_install: Option<Child>,
     pub banner: Option<Banner>,
     /// A newer release of Ferro on GitHub, shown until dismissed.
@@ -317,6 +319,8 @@ impl FerroApp {
             pending_runs: Vec::new(),
             pending_vm_starts: Vec::new(),
             rosetta_failed: false,
+            network_busy: false,
+            network_helpers: vec![],
             rosetta_install: None,
             banner: None,
             new_release: None,
@@ -333,6 +337,7 @@ impl FerroApp {
         self.vms = Bundle::list().unwrap_or_default().iter().map(VmRow::load).collect();
         self.bottles = Bottle::list().unwrap_or_default().iter().map(BottleRow::load).collect();
         self.wine = wine::find().ok();
+        self.network_helpers = crate::network::Helper::active();
     }
 
     pub fn vm(&self, name: &str) -> Option<&VmRow> {

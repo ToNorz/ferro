@@ -72,8 +72,12 @@ impl std::fmt::Display for Engine {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkMode {
-    /// Shared NAT networking (guest can reach the internet and the host).
+    /// The engine’s built-in NAT.
     Nat,
+    /// A private vmnet network shared by guests on this Mac.
+    Shared,
+    /// A vmnet connection to the LAN via the selected host interface.
+    Bridged,
     /// No network device.
     None,
 }
@@ -131,6 +135,9 @@ pub struct VmConfig {
     pub trackpad_scroll: bool,
     pub capture_full_screen: bool,
     pub network: NetworkMode,
+    /// BSD name (e.g. en0). Remember it when switching away from bridged mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bridge_interface: Option<String>,
     /// Stable MAC address so the guest keeps its DHCP lease across boots.
     pub mac_address: Option<String>,
     pub shared_folders: Vec<SharedFolder>,
@@ -165,6 +172,7 @@ impl Default for VmConfig {
             trackpad_scroll: false,
             capture_full_screen: false,
             network: NetworkMode::Nat,
+            bridge_interface: None,
             mac_address: None,
             shared_folders: Vec::new(),
             iso: None,
@@ -217,9 +225,28 @@ mod tests {
     fn old_configs_default_to_native_arm64() {
         let cfg: VmConfig = serde_json::from_str(r#"{"name":"old","os":"linux"}"#).unwrap();
         assert_eq!(cfg.arch, Arch::Arm64);
+        assert_eq!(cfg.network, NetworkMode::Nat);
+        assert!(cfg.bridge_interface.is_none());
         assert_eq!(cfg.engine(), Engine::Apple);
         assert!(cfg.driver_iso.is_none());
         assert!(!cfg.fixed_memory && !cfg.linux_retina && !cfg.trackpad_scroll && !cfg.capture_full_screen);
+    }
+
+    #[test]
+    fn network_settings_round_trip() {
+        for (key, mode) in [
+            ("none", NetworkMode::None),
+            ("nat", NetworkMode::Nat),
+            ("shared", NetworkMode::Shared),
+            ("bridged", NetworkMode::Bridged),
+        ] {
+            let cfg = VmConfig { network: mode, bridge_interface: Some("en2".into()), ..Default::default() };
+            let json = serde_json::to_value(cfg).unwrap();
+            assert_eq!(json["network"], key);
+            let read: VmConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(read.network, mode);
+            assert_eq!(read.bridge_interface.as_deref(), Some("en2"));
+        }
     }
 
     #[test]

@@ -187,8 +187,8 @@ fn install_into(bundle: &Bundle, hw: &VZMacHardwareModel, ipsw: &Path, version: 
     }
     bundle::create_or_grow_disk(&bundle.disk_path(), disk_size)?;
 
-    let config = machine::build(bundle, &BuildOptions { console: Console::LogFile, iso: None })?;
-    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+    let machine = machine::build(bundle, &BuildOptions { console: Console::LogFile, iso: None })?;
+    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &machine.config) };
     let installer = unsafe {
         VZMacOSInstaller::initWithVirtualMachine_restoreImageURL(VZMacOSInstaller::alloc(), &vm, &file_url(ipsw))
     };

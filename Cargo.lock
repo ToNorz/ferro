@@ -1558,9 +1558,10 @@ dependencies = [
 
 [[package]]
 name = "ferro"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "block2 0.6.2",
  "dispatch2",
  "fatfs",
@@ -1579,6 +1580,7 @@ dependencies = [
  "objc2-virtualization",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "signal-hook",
 ]
 

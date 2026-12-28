@@ -1,7 +1,7 @@
 //! Translates a [`VmConfig`] into a Virtualization.framework machine configuration.
 
 use std::fs;
-use std::os::fd::RawFd;
+use std::os::fd::{IntoRawFd, RawFd};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,6 +12,7 @@ use objc2_virtualization::*;
 
 use crate::bundle::Bundle;
 use crate::config::{GuestOs, NetworkMode, VmConfig};
+use crate::network::{AppleRelay, Endpoint};
 use crate::util::{file_url, ns_error, ns_str};
 
 /// virtiofs tag Linux guests mount shared folders from: `mount -t virtiofs ferro /mnt/ferro`.
@@ -44,7 +45,12 @@ pub fn host_memory_bytes() -> u64 {
     mem
 }
 
-pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualMachineConfiguration>> {
+pub struct Machine {
+    pub config: Retained<VZVirtualMachineConfiguration>,
+    _relay: Option<AppleRelay>,
+}
+
+pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Machine> {
     let cfg = &bundle.config;
     check_resources(cfg)?;
 
@@ -108,9 +114,25 @@ pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualM
         vm.setStorageDevices(&NSArray::from_retained_slice(&storage));
 
         // Networking.
-        if cfg.network == NetworkMode::Nat {
+        let mut relay = None;
+        if cfg.network != NetworkMode::None {
             let net = VZVirtioNetworkDeviceConfiguration::new();
-            net.setAttachment(Some(&VZNATNetworkDeviceAttachment::new()));
+            if cfg.network == NetworkMode::Nat {
+                net.setAttachment(Some(&VZNATNetworkDeviceAttachment::new()));
+            } else {
+                let (guest, link) = AppleRelay::new(Endpoint::for_vm(cfg)?.connect()?)?;
+                relay = Some(link);
+                let handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(
+                    NSFileHandle::alloc(),
+                    guest.into_raw_fd(),
+                    true,
+                );
+                let attachment = VZFileHandleNetworkDeviceAttachment::initWithFileHandle(
+                    VZFileHandleNetworkDeviceAttachment::alloc(),
+                    &handle,
+                );
+                net.setAttachment(Some(&attachment));
+            }
             if let Some(mac) = &cfg.mac_address {
                 let addr = VZMACAddress::initWithString(VZMACAddress::alloc(), &ns_str(mac))
                     .ok_or_else(|| anyhow!("invalid MAC address {mac:?} in config"))?;
@@ -239,7 +261,7 @@ pub fn build(bundle: &Bundle, opts: &BuildOptions) -> Result<Retained<VZVirtualM
         )]));
 
         vm.validateWithError().map_err(|e| ns_error(&e).context("invalid VM configuration"))?;
-        Ok(vm)
+        Ok(Machine { config: vm, _relay: relay })
     }
 }
 

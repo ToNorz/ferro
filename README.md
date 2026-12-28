@@ -85,7 +85,8 @@ It's free and open source, with no account, no subscription and no telemetry.
   readable size on Retina screens. Full screen hides the menu bar and Dock completely.
 - **Keyboard shortcuts** for everything, and an optional mode that sends ⌘Tab and other
   system keys to the guest.
-- **The guest's IP address** right on the VM page, so you can SSH in without hunting for it.
+- **[Networking](#networking)** with NAT, Shared, Bridged and Off on every engine. The VM page shows
+  the guest's IP address when macOS provides a DHCP lease.
 - **In-app updates.** When a new release is out, Ferro offers to install it and restart,
   and your running VMs keep running.
 
@@ -144,7 +145,9 @@ open target/release/Ferro.app
 later, into `target/qemu`. It needs Python 3.11 or newer and `pkg-config`
 (`brew install python pkgconf`), and takes a few minutes the first time. Without it,
 `bundle.sh` makes an app without QEMU, which falls back to a QEMU from Homebrew.
-`cargo run` uses `target/qemu` too.
+`cargo run` uses `target/qemu` too. The bundle script also calls `scripts/build-vmnet.sh`
+to download a checksum-pinned source archive and build the network helper with
+the Xcode command line tools. The archive is cached in `target/vmnet`.
 
 ## Get started in a minute
 
@@ -264,6 +267,41 @@ Not everything works: programs with kernel-level anti-cheat or copy protection, 
 newer games, won't run in Wine. For those, use a Windows VM. Check the
 [Wine AppDB](https://appdb.winehq.org) for how well a program runs.
 
+### Networking
+
+Shut down the VM and open **Network → Connection**. Apple Virtualization, QEMU
+and Ferro VMM all support the same four choices. The VM keeps its MAC address
+when you switch engines or networks.
+
+| Mode | How the guest connects |
+| --- | --- |
+| **Off** | No network card. |
+| **NAT** (default) | Uses the engine's built-in internet sharing. Apple uses macOS NAT. QEMU and Ferro use a private network per VM. |
+| **Shared** | Your Mac and VMs using the same helper can reach each other on a private network. macOS provides DHCP and shares the Mac's internet connection. |
+| **Bridged** | The VM joins the LAN through the selected Mac interface. Other devices can reach it. Look up its address in the guest or on your router. |
+
+**Shared and Bridged setup** takes place in Ferro.app. The app includes
+[socket_vmnet](https://github.com/lima-vm/socket_vmnet) to access
+[Apple's vmnet framework](https://developer.apple.com/documentation/vmnet).
+
+1. Choose **Shared** or **Bridged**. For Bridged, check the selected interface,
+   such as Wi-Fi (`en0`). If it goes away, select a new one explicitly.
+2. Click **Start helper** and approve the macOS administrator prompt.
+3. Start the VM. Other VMs on the same network can reuse the helper.
+
+The helper runs for your account until you restart your Mac or click **Stop helper**.
+It stays available when you quit Ferro or update the app. Each bridged interface
+has its own helper. Shut down VMs using that network before stopping it. After
+a Mac restart, start the helper again before starting those VMs. NAT and Off
+need no helper or administrator approval.
+
+**External helpers and development builds.** Ferro also recognizes existing
+socket_vmnet sockets at `/var/run/socket_vmnet` for Shared and
+`/var/run/socket_vmnet.bridged.en0` for Bridged on `en0`. Set `FERRO_VMNET_DIR`
+to an absolute directory when launching Ferro to use only external sockets in
+that directory. Ferro leaves their management to you. Use `scripts/bundle.sh`
+to try the administrator approval flow. A plain `cargo run` uses external sockets.
+
 ### Emulation and the QEMU engine
 
 Ferro comes with QEMU 11, built for macOS 14 and later with just what Ferro uses: the ARM64
@@ -276,7 +314,7 @@ off at once.
 
 - ARM64 guests run on Hypervisor.framework at near-native speed. x86_64 guests are
   emulated, so they run many times slower. That's fine for older software and light use.
-- Networking is QEMU's private NAT: the guest is 10.0.2.15 and reaches the Mac at 10.0.2.2.
+- With the default **NAT** setting, the guest is 10.0.2.15 and reaches the Mac at 10.0.2.2.
   Unlike the Apple engine, that includes services listening only on the Mac's localhost.
 - Shared folders work for Linux guests over 9p: `sudo mount -t 9p -o trans=virtio <folder> /mnt`.
 - Suspend saves the machine to the bundle. Windows on ARM under QEMU can't be suspended:
@@ -313,7 +351,7 @@ it yet.
 - Memory the guest frees goes back to macOS within seconds (the guest's `virtio_balloon`
   driver reports it). With automatic memory management, macOS can also ask it to give up
   more, dropping its disk cache first, as on the Apple engine.
-- With networking on, the guest gets a virtio network card on a private NAT, like the QEMU
+- With **NAT** selected, the guest gets a virtio network card on a private NAT, like the QEMU
   engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
   that comes with Ferro's QEMU.
 - Shared folders work as on the Apple engine: `sudo mount -t virtiofs ferro /mnt` in the
@@ -366,8 +404,10 @@ guest can reach on your Mac depends on its settings:
 - **Clipboard sharing** (on by default) lets the guest read what you copy. Turn it off for
   guests you don't trust.
 - **Shared folders** are writable unless you mark them read-only.
-- **On the QEMU engine, networking** also reaches services that listen only on your Mac's
-  localhost (as 10.0.2.2). Turn networking off for untrusted guests on QEMU.
+- **NAT on QEMU and Ferro VMM** also reaches services that listen only on your Mac's
+  localhost (as 10.0.2.2). Turn networking off for untrusted guests.
+- **Shared** lets other VMs on that network reach the guest. **Bridged** exposes
+  the guest to the LAN. Check the guest firewall before joining a network.
 - **Windows guests** have no TPM or Secure Boot, so BitLocker with a TPM and other
   features built on them aren't available inside the guest.
 - **Saved states** (a suspended VM) are loaded by the hypervisor on resume. Don't resume a
@@ -387,7 +427,6 @@ See [SECURITY.md](SECURITY.md) for the full security model and how to report a v
   which is a different version. They cold boot instead.
 - Wine runs many Windows programs but not all of them. Anything with kernel-level
   anti-cheat needs a real Windows VM, and so do ARM-only Windows programs.
-- Bridged networking needs an entitlement only Apple can grant, so only NAT is offered.
 - No USB device passthrough, and no live snapshots: suspend or shut down a VM to snapshot it.
 
 ## Under the hood
@@ -482,6 +521,10 @@ Ferro is licensed under either of
 
 at your option. Unless you state otherwise, any contribution you submit for inclusion in
 Ferro is licensed as above, without any additional terms or conditions.
+
+Ferro.app includes [socket_vmnet](https://github.com/lima-vm/socket_vmnet)
+under Apache 2.0. Its license and source information are in
+`Ferro.app/Contents/Resources/socket_vmnet`.
 
 Ferro.app includes [QEMU](https://www.qemu.org), which is free software under the GNU GPL,
 version 2, along with glib (LGPL 2.1+), pixman (MIT) and libslirp (BSD). Their licenses are

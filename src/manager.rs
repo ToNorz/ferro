@@ -374,6 +374,9 @@ pub fn set_display(name: &str, width: u32, height: u32) -> Result<()> {
 
 /// Find a guest's IP by looking its MAC address up in macOS's NAT DHCP leases.
 pub fn guest_ip(cfg: &VmConfig) -> Option<String> {
+    if !crate::network::uses_host_dhcp(cfg) {
+        return None;
+    }
     let mac = cfg.mac_address.as_deref()?;
     // The lease file drops leading zeros from each octet ("0a:01" -> "a:1").
     let norm = |m: &str| m.split(':').map(|o| o.trim_start_matches('0')).collect::<Vec<_>>().join(":").to_lowercase();

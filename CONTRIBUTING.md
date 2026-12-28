@@ -39,6 +39,11 @@ x86_64 VMs and the QEMU engine use the QEMU that ships inside Ferro.app. To buil
 run `scripts/build-qemu.sh` once (it needs Python 3.11+ and `pkg-config`; see the README).
 It goes into `target/qemu`, which `cargo run` and `scripts/bundle.sh` pick up.
 
+For Shared and Bridged, `scripts/bundle.sh` builds and signs socket_vmnet before
+compiling Ferro with the helper's checksum. Use the resulting Ferro.app to test
+starting and stopping the helper. To test a development build with an existing
+helper, see [Networking](README.md#networking).
+
 To try things without touching your real VMs, point Ferro at another folder:
 
 ```sh

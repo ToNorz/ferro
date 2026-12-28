@@ -7,10 +7,32 @@
 # there. Set FERRO_REQUIRE_QEMU=1 to fail without it, as releases do.
 set -e
 cd "$(dirname "$0")/.."
-cargo build --release
+# FERRO_SIGN_IDENTITY picks the signing identity, e.g. "Developer ID Application: Name (TEAMID)".
+# The default "-" signs ad hoc, which runs locally but can't be notarized.
+identity=${FERRO_SIGN_IDENTITY:--}
+# Sign from the inside out: QEMU's libraries, then QEMU, then the app around them. Ad hoc
+# builds leave QEMU and the app off the hardened runtime, whose library validation needs a
+# Team ID (the app's Ferro engine loads QEMU's libslirp); Developer ID builds need it for
+# notarization, and qemu.entitlements allows QEMU's JIT.
+sign_code() {
+    if [ "$identity" = "-" ]; then
+        codesign --force --sign - "$@"
+    else
+        codesign --force --sign "$identity" --options runtime --timestamp "$@"
+    fi
+}
+
+# Pin the hash of the final signed helper in Ferro itself. Setup checks the
+# staged copy against that value before launchd may execute it as root.
+scripts/build-vmnet.sh
+sign_code target/vmnet/socket_vmnet
+helper_sha=$(shasum -a 256 target/vmnet/socket_vmnet | awk '{print $1}')
+FERRO_VMNET_SHA256="$helper_sha" cargo build --release
 app=target/release/Ferro.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/socket_vmnet"
+cp target/vmnet/socket_vmnet "$app/Contents/Helpers/"
+cp target/vmnet/LICENSE target/vmnet/SOURCE.txt "$app/Contents/Resources/socket_vmnet/"
 cp target/release/ferro "$app/Contents/MacOS/ferro"
 cp assets/icon/Ferro.icns "$app/Contents/Resources/Ferro.icns"
 if [ -x target/qemu/bin/qemu-system-aarch64 ] && [ -x target/qemu/bin/qemu-system-x86_64 ]; then
@@ -44,20 +66,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-# FERRO_SIGN_IDENTITY picks the signing identity, e.g. "Developer ID Application: Name (TEAMID)".
-# The default "-" signs ad hoc, which runs locally but can't be notarized.
-identity=${FERRO_SIGN_IDENTITY:--}
-# Sign from the inside out: QEMU's libraries, then QEMU, then the app around them. Ad hoc
-# builds leave QEMU and the app off the hardened runtime, whose library validation needs a
-# Team ID (the app's Ferro engine loads QEMU's libslirp); Developer ID builds need it for
-# notarization, and qemu.entitlements allows QEMU's JIT.
-sign_code() {
-    if [ "$identity" = "-" ]; then
-        codesign --force --sign - "$@"
-    else
-        codesign --force --sign "$identity" --options runtime --timestamp "$@"
-    fi
-}
 qemu_dir="$app/Contents/Resources/qemu"
 if [ -d "$qemu_dir" ]; then
     for lib in "$qemu_dir"/lib/*.dylib; do
@@ -73,5 +81,7 @@ else
     codesign --force --sign "$identity" --options runtime --timestamp --entitlements ferro.entitlements "$app"
 fi
 codesign --verify --strict "$app"
+codesign --verify --strict "$app/Contents/Helpers/socket_vmnet"
+echo "$helper_sha  $app/Contents/Helpers/socket_vmnet" | shasum -a 256 -c --status
 echo "Built $app"
 echo "Open it with: open $app"

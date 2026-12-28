@@ -8,6 +8,17 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+### Added
+
+- Shared and bridged networking on Apple Virtualization, QEMU and Ferro VMM
+  through the bundled socket_vmnet helper. Start or stop it under Network
+  with macOS administrator approval and select a bridge interface per VM.
+  Start the helper again after restarting your Mac. NAT remains the default.
+- Shared VMs can reach each other and the Mac on a private network. Bridged
+  VMs join the local network directly and can receive connections from other devices.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added
@@ -255,7 +266,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/tonorz/ferro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tonorz/ferro/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/tonorz/ferro/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/tonorz/ferro/compare/v0.5.0...v0.5.1

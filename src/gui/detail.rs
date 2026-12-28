@@ -14,6 +14,7 @@ use super::{FerroApp, VmRow};
 use crate::config::{Arch, Engine, GuestOs, NetworkMode, VmConfig};
 use crate::machine;
 use crate::manager::{self, DISPLAY_PRESETS, Status};
+use crate::network::{self, Endpoint, Helper};
 use crate::runner::ControlSignal;
 use crate::util::{format_size, format_time};
 
@@ -466,25 +467,89 @@ impl FerroApp {
 
     fn network_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = &vm.config;
-        let name = vm.name.clone();
-        let nat = c.network == NetworkMode::Nat;
-        let mut rows = vec![setting_row(
-            "Internet access",
-            Some("Lets this virtual machine use the internet. Turn it off to disconnect it.".into()),
-            Switch::new("network").checked(nat).on_click(cx.listener(move |this, on: &bool, _, cx| {
-                let mode = if *on { NetworkMode::Nat } else { NetworkMode::None };
-                this.edit(&name, |c| c.network = mode, cx)
-            })),
-            cx,
-        )];
-        if nat && c.engine() == Engine::Qemu {
-            rows.push(setting_row(
-                "Network address",
-                Some("Use this address to connect to the virtual machine from your Mac.".into()),
-                div(),
-                cx,
-            ));
-        } else if nat {
+        let locked = vm.status.is_running() || vm.status == Status::Suspended;
+        let modes = [
+            ("Off", NetworkMode::None),
+            ("NAT", NetworkMode::Nat),
+            ("Shared", NetworkMode::Shared),
+            ("Bridged", NetworkMode::Bridged),
+        ];
+        let controls = h_flex().gap_1().children(modes.into_iter().map(|(label, mode)| {
+            let name = vm.name.clone();
+            Button::new(SharedString::from(format!("network-{label}")))
+                .small()
+                .label(label)
+                .disabled(locked)
+                .when(c.network == mode, |b| b.primary())
+                .when(c.network != mode, |b| b.ghost())
+                .on_click(cx.listener(move |this, _, _, cx| this.edit(&name, |cfg| network::select(cfg, mode), cx)))
+        }));
+        let mut hint = match c.network {
+            NetworkMode::None => "No network adapter.",
+            NetworkMode::Nat if c.engine() == Engine::Apple => {
+                "Use your Mac’s internet connection through Apple’s NAT."
+            }
+            NetworkMode::Nat => "Private internet access. The guest can reach your Mac at 10.0.2.2.",
+            NetworkMode::Shared => "Share a private network with your Mac and other Shared VMs, with internet access.",
+            NetworkMode::Bridged => "Join the local network directly. Other devices can reach this VM.",
+        }
+        .to_string();
+        if locked {
+            hint.push_str(" Shut down the VM to change its network.");
+        }
+        let mut rows = vec![setting_row("Connection", Some(hint), controls, cx)];
+        let available = if c.network == NetworkMode::Bridged { network::interfaces() } else { vec![] };
+        let endpoint = if matches!(c.network, NetworkMode::Shared | NetworkMode::Bridged) {
+            Some(Endpoint::resolve(c, &available))
+        } else {
+            None
+        };
+        if c.network == NetworkMode::Bridged {
+            let interfaces =
+                h_flex().max_w(px(320.)).flex_wrap().gap_1().children(available.iter().map(|(id, label)| {
+                    let name = vm.name.clone();
+                    let selected = c.bridge_interface.as_ref() == Some(id);
+                    let id = id.clone();
+                    Button::new(SharedString::from(format!("bridge-{id}")))
+                        .small()
+                        .label(label.clone())
+                        .disabled(locked)
+                        .when(selected, |b| b.primary())
+                        .when(!selected, |b| b.ghost())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(&name, |cfg| cfg.bridge_interface = Some(id.clone()), cx)
+                        }))
+                }));
+            let hint = if available.is_empty() {
+                "No bridge interfaces available on this Mac.".into()
+            } else {
+                "Check the guest or your router for the VM’s address.".into()
+            };
+            rows.push(setting_row("Bridge interface", Some(hint), interfaces, cx));
+        }
+        match endpoint {
+            Some(Ok(endpoint)) if !endpoint.present() => {
+                if let Some(helper) = endpoint.helper {
+                    rows.push(self.helper_row(helper, false, cx));
+                } else {
+                    rows.push(setting_row(
+                        "External network helper",
+                        Some(format!(
+                            "Start socket_vmnet at {} or use the bundled Ferro.app.",
+                            endpoint.path.display()
+                        )),
+                        div(),
+                        cx,
+                    ));
+                }
+            }
+            Some(Err(e)) => rows.push(setting_row("Network unavailable", Some(e.to_string()), div(), cx)),
+            _ => {}
+        }
+        for helper in &self.network_helpers {
+            rows.push(self.helper_row(helper.clone(), true, cx));
+        }
+        if network::uses_host_dhcp(c) {
             rows.push(setting_row(
                 "Network address",
                 Some(match (&vm.ip, vm.status.is_running()) {
@@ -497,6 +562,47 @@ impl FerroApp {
             ));
         }
         section("Network", rows, cx)
+    }
+
+    fn helper_row(&self, helper: Helper, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let in_use = active && self.vms.iter().any(|vm| vm.status.is_running() && helper.matches(&vm.config));
+        let hint = if in_use {
+            "Shut down VMs using this network before stopping the helper."
+        } else if active {
+            "Available to your VMs until you stop the helper or restart your Mac."
+        } else {
+            "Start the bundled helper with administrator approval. It stops when you restart your Mac."
+        };
+        let title = helper.title();
+        let control = Button::new(SharedString::from(format!("helper-{}", helper.key())))
+            .small()
+            .label(if active { "Stop helper" } else { "Start helper" })
+            .disabled(in_use || self.network_busy)
+            .when(!active, |b| b.primary())
+            .on_click(cx.listener(move |this, _, _, cx| this.change_helper(helper.clone(), !active, cx)));
+        setting_row(&title, Some(hint.into()), control, cx)
+    }
+
+    fn change_helper(&mut self, helper: Helper, start: bool, cx: &mut Context<Self>) {
+        if self.network_busy {
+            return;
+        }
+        self.network_busy = true;
+        let title = helper.title();
+        self.info(format!("{title} is waiting for administrator approval…"), cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { helper.change(start) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.network_busy = false;
+                this.reload();
+                match result {
+                    Ok(()) if start => this.info(format!("{title} is ready. You can start the VM."), cx),
+                    Ok(()) => this.info(format!("{title} helper stopped."), cx),
+                    Err(e) => this.error(format!("{e:#}"), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn snapshots_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -123,12 +124,6 @@ pub fn find(arch: Arch) -> Result<Install> {
     Ok(Install { binary, firmware_code: share.join(code), firmware_vars: share.join(vars), data_dir: share, bundled })
 }
 
-/// `aa:bb:cc:dd:ee:ff`, hex digits only.
-fn valid_mac(mac: &str) -> bool {
-    let octets: Vec<&str> = mac.split(':').collect();
-    octets.len() == 6 && octets.iter().all(|o| o.len() == 2 && o.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
 /// A 9p mount tag from a share name: letters, digits, '-', '_' and '.', at most 31 bytes.
 fn mount_tag(name: &str) -> String {
     let tag: String = name
@@ -176,13 +171,15 @@ pub struct Launch<'a> {
     pub qmp_socket: &'a Path,
     pub console_log: &'a Path,
     pub headless: bool,
+    /// The connected socket_vmnet stream inherited by the child.
+    pub network_fd: Option<RawFd>,
     /// Restore the machine state saved in this file instead of booting.
     pub incoming: Option<&'a Path>,
 }
 
 /// QEMU's command line for a VM. The same config must always give the same machine,
 /// or a saved state can't be restored.
-pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
+pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Result<Vec<String>> {
     let windows = cfg.os == GuestOs::Windows;
     let x86 = cfg.arch == Arch::X86_64;
     let mut a: Vec<String> = Vec::new();
@@ -251,14 +248,23 @@ pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
         push(&["-chardev", &format!("file,id=console,path={}", opt(l.console_log)), "-serial", "chardev:console"]);
     }
 
-    if cfg.network == NetworkMode::Nat {
-        // User-mode NAT: like the Apple engine's NAT, minus the host-side DHCP lease file.
-        push(&["-netdev", "user,id=net0"]);
+    if cfg.network != NetworkMode::None {
+        if cfg.network == NetworkMode::Nat {
+            push(&["-netdev", "user,id=net0"]);
+        } else {
+            let fd = l.network_fd.context("missing socket_vmnet connection")?;
+            push(&["-netdev", &format!("socket,id=net0,fd={fd}")]);
+        }
         // Windows x86 has an e1000e driver built in. Everything else uses virtio-net
         // (Windows on ARM needs the virtio-win drivers for it).
         let nic = if windows && x86 { "e1000e" } else { "virtio-net-pci" };
         // The MAC comes from config.json: only pass one that can't smuggle in other options.
-        let mac = cfg.mac_address.as_deref().filter(|m| valid_mac(m)).map(|m| format!(",mac={m}")).unwrap_or_default();
+        let mac = cfg
+            .mac_address
+            .as_deref()
+            .filter(|m| ferro_vmm::net::parse_mac(m).is_some())
+            .map(|m| format!(",mac={m}"))
+            .unwrap_or_default();
         push(&["-device", &format!("{nic},netdev=net0{mac}")]);
     }
 
@@ -296,7 +302,7 @@ pub fn command_line(cfg: &VmConfig, disk: &Path, l: &Launch) -> Vec<String> {
     if let Some(state) = l.incoming {
         push(&["-incoming", &format!("file:{}", state.display())]);
     }
-    a
+    Ok(a)
 }
 
 /// A QMP (QEMU Machine Protocol) connection: JSON commands and replies, one per line.
@@ -519,7 +525,13 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
     let mut resume = state_file.exists();
     let code = loop {
         let console_log = bundle.console_log_path();
+        let network = match cfg.network {
+            NetworkMode::Shared | NetworkMode::Bridged => Some(crate::network::Endpoint::for_vm(cfg)?.connect()?),
+            NetworkMode::Nat | NetworkMode::None => None,
+        };
+        let network_fd = network.as_ref().map(AsRawFd::as_raw_fd);
         let launch = Launch {
+            network_fd,
             install: &install,
             vars: &vars,
             media: &media,
@@ -534,7 +546,7 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         if let Some(p) = paths.into_iter().chain(media.iter().map(|(p, _)| p)).find(|p| !p.is_absolute()) {
             bail!("{} is not an absolute path", p.display());
         }
-        let args = command_line(cfg, &disk, &launch);
+        let args = command_line(cfg, &disk, &launch)?;
         status(&format!(
             "{} {:?} with {} ({})",
             if resume { "resuming" } else { "starting" },
@@ -547,9 +559,11 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         // until QEMU exits too, and nothing else can open its disk meanwhile.
         unsafe {
             command.pre_exec(move || {
-                let flags = libc::fcntl(lock_fd, libc::F_GETFD);
-                if flags < 0 || libc::fcntl(lock_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
+                for fd in [Some(lock_fd), network_fd].into_iter().flatten() {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -559,6 +573,7 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
             .stdin(if headless { Stdio::inherit() } else { Stdio::null() })
             .spawn()
             .with_context(|| format!("launching {}", install.binary.display()))?;
+        drop(network);
         shared.child_pid.store(child.id() as i32, Ordering::SeqCst);
 
         if resume {
@@ -646,9 +661,10 @@ mod tests {
             qmp_socket: Path::new("/tmp/ferro-1/qmp.sock"),
             console_log: Path::new("/vm/console.log"),
             headless: false,
+            network_fd: matches!(cfg.network, NetworkMode::Shared | NetworkMode::Bridged).then_some(7),
             incoming,
         };
-        command_line(cfg, Path::new("/vm/disk.img"), &l).join(" ")
+        command_line(cfg, Path::new("/vm/disk.img"), &l).unwrap().join(" ")
     }
 
     #[test]
@@ -690,14 +706,30 @@ mod tests {
 
     #[test]
     fn config_values_cannot_add_options() {
-        assert!(valid_mac("52:54:00:aB:cd:EF"));
-        assert!(!valid_mac("52:54:00:12:34:56,id=x") && !valid_mac("52:54:00:12:34") && !valid_mac(""));
         assert_eq!(mount_tag("My Docs,readonly=off"), "My_Docs_readonly_off");
         assert_eq!(mount_tag(""), "share");
         assert_eq!(mount_tag(&"x".repeat(40)).len(), 31);
         let cfg =
             VmConfig { name: "m".into(), mac_address: Some("52:54:00:12:34:56,x=y".into()), ..Default::default() };
         assert!(!launch_line(&cfg, &[], None).contains("x=y"));
+    }
+
+    #[test]
+    fn vmnet_inherits_a_stream_and_preserves_the_guest_nic() {
+        for network in [NetworkMode::Shared, NetworkMode::Bridged] {
+            for (os, arch, card) in
+                [(GuestOs::Windows, Arch::X86_64, "e1000e"), (GuestOs::Linux, Arch::Arm64, "virtio-net-pci")]
+            {
+                let cfg =
+                    VmConfig { os, arch, network, mac_address: Some("52:54:00:12:34:56".into()), ..Default::default() };
+                let line = launch_line(&cfg, &[], None);
+                assert!(line.contains(&format!(
+                    "-netdev socket,id=net0,fd=7 -device {card},netdev=net0,mac=52:54:00:12:34:56"
+                )));
+                assert!(!line.contains("-netdev user"));
+            }
+        }
+        assert!(launch_line(&VmConfig::default(), &[], None).contains("-netdev user,id=net0"));
     }
 
     #[test]

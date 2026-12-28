@@ -72,19 +72,19 @@ fn disks(bundle: &Bundle, iso: Option<&PathBuf>) -> Result<Vec<DiskSpec>> {
 /// libslirp, which gives the guest user-mode NAT. Ferro ships it with its QEMU.
 const SLIRP_LIBRARY: &str = "libslirp.0.dylib";
 
-/// The network card for `cfg`: user-mode NAT through libslirp, with the VM's MAC address.
-fn network(cfg: &VmConfig) -> Result<Option<(NetSpec, String)>> {
-    if cfg.network != NetworkMode::Nat {
-        return Ok(None);
-    }
-    let Some(library) = crate::qemu::bundled_lib(SLIRP_LIBRARY) else {
-        bail!(
-            "{SLIRP_LIBRARY} is missing, so the guest can't have a network; run scripts/build-qemu.sh, or set the VM's network to None"
-        );
+/// Build a fresh backend on each boot. Only private NAT needs libslirp.
+fn network(cfg: &VmConfig) -> Result<Option<NetSpec>> {
+    let backend: Box<dyn ferro_vmm::net::NetBackend> = match cfg.network {
+        NetworkMode::None => return Ok(None),
+        NetworkMode::Nat => {
+            let library = crate::qemu::bundled_lib(SLIRP_LIBRARY)
+                .context("libslirp.0.dylib is missing. Run scripts/build-qemu.sh or change the VM's network mode.")?;
+            Box::new(Slirp { library, port_forwards: Vec::new() })
+        }
+        NetworkMode::Shared | NetworkMode::Bridged => Box::new(crate::network::Endpoint::for_vm(cfg)?),
     };
     let mac = cfg.mac_address.as_deref().and_then(ferro_vmm::net::parse_mac).unwrap_or(DEFAULT_MAC);
-    let backend = Box::new(Slirp { library: library.clone(), port_forwards: Vec::new() });
-    Ok(Some((NetSpec { mac, backend }, library.display().to_string())))
+    Ok(Some(NetSpec { mac, backend }))
 }
 
 /// The VM's shared folders as one virtio-fs filesystem, tagged like the Apple engine's, so
@@ -418,9 +418,6 @@ pub fn run(bundle: Bundle, headless: bool, fresh: bool, iso: Option<PathBuf>) ->
         }
     }
     let boot = Boot::load(&bundle, iso.as_ref())?;
-    if let Some((net, library)) = network(cfg)? {
-        status(&format!("network: NAT through {library}, MAC {}", ferro_vmm::net::format_mac(&net.mac)));
-    }
     if !cfg.shared_folders.is_empty() {
         let names: Vec<&str> = cfg.shared_folders.iter().map(|s| s.name.as_str()).collect();
         status(&format!(
@@ -498,8 +495,10 @@ fn run_vm(
             ));
         }
         let mut spec = boot.spec(cfg, console(bundle, screen.is_none())?);
-        // A fresh NAT for every boot, as a reboot of a real machine would get a new link.
-        spec.net = network(cfg)?.map(|(net, _)| net);
+        spec.net = network(cfg)?;
+        if let Some(net) = &spec.net {
+            status(&format!("network: {:?}, MAC {}", cfg.network, ferro_vmm::net::format_mac(&net.mac)));
+        }
         spec.display = screen.clone();
         spec.filesystems = shared_folders(cfg);
         spec.clipboard = clipboard.clone();

@@ -46,7 +46,9 @@ Windows 11's install-time checks for them; it changes nothing on the Mac.
 
 | Setting | What the guest gets | Default |
 |---|---|---|
-| Networking (NAT) | The internet, and services on the Mac that listen on all interfaces. On the QEMU engine, also services that listen only on the Mac's localhost | On |
+| Networking (NAT) | The internet, and services on the Mac that listen on all interfaces. On QEMU and Ferro VMM, also services that listen only on the Mac's localhost | On |
+| Networking (Shared) | Internet access and two-way access to the host and other guests on the same private network | Off |
+| Networking (Bridged) | Direct LAN access through the selected interface, including inbound connections to guest services | Off |
 | Shared folders | Read and write access to the folders you share (unless marked read-only) | None shared |
 | Clipboard sharing | The Mac's clipboard, both ways, once spice-vdagent runs in the guest | On |
 | Microphone | Audio from the Mac's microphone | Off |
@@ -54,6 +56,20 @@ Windows 11's install-time checks for them; it changes nothing on the Mac.
 
 For a guest you don't trust, turn off clipboard sharing and networking, and share
 folders read-only or not at all.
+
+**Shared and Bridged** use [socket_vmnet](https://github.com/lima-vm/socket_vmnet).
+Clicking **Start helper** requests macOS administrator approval to run the bundled
+helper as root for the selected network. Ferro and the VMs continue running as
+your account. The build pins the signed helper's SHA-256 digest in Ferro. The setup
+script checks the staged binary against that digest and verifies its code signature
+in a private directory before launch. It gives your account access to the socket
+(mode 0600) and registers a temporary launchd job for this boot. **Stop helper**
+requests administrator approval to unload that job and remove its socket.
+
+Anyone with access to a helper socket can send and receive Ethernet frames on that
+network. Only use trusted external helpers and socket directories. Check the
+configured network before connecting a guest. A running helper stays on its current
+version across Ferro updates. Stop and start it again to load an updated version.
 
 **Windows apps (bottles) are not isolated.** A program run in a bottle is an ordinary Mac
 process running as you, through Wine. Wine is a compatibility layer, not a sandbox: a
