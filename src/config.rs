@@ -115,7 +115,7 @@ pub struct LinuxKernelBoot {
     pub cmdline: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct VmConfig {
     pub version: u32,

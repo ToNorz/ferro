@@ -34,7 +34,7 @@ use crate::manager::{self, Status};
 use crate::runner::ControlSignal;
 use crate::{update, wine, wine_install};
 
-actions!(ferro, [Quit, NewVm, NewBottle]);
+actions!(ferro, [Quit, NewVm, NewBottle, SaveSettings, CancelSettings]);
 
 pub const LINUX_LOGO: &str = "ferro/linux.svg";
 pub const APPLE_LOGO: &str = "ferro/apple.svg";
@@ -49,6 +49,8 @@ struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let data: &'static [u8] = match path {
+            "ferro/landscape.svg" => include_bytes!("../../assets/landscape.svg"),
+            "ferro/trash.svg" => include_bytes!("../../assets/trash.svg"),
             LINUX_LOGO => include_bytes!("../../assets/os/linux.svg"),
             APPLE_LOGO => include_bytes!("../../assets/os/apple.svg"),
             WINDOWS_LOGO => include_bytes!("../../assets/os/windows.svg"),
@@ -71,6 +73,8 @@ pub fn run() {
         gpui_kit::init(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-s", SaveSettings, Some("VmSettings")),
+            KeyBinding::new("escape", CancelSettings, Some("VmSettings")),
             KeyBinding::new("cmd-n", NewVm, None),
             KeyBinding::new("cmd-shift-n", NewBottle, None),
         ]);
@@ -214,6 +218,7 @@ pub struct FerroApp {
     focus: FocusHandle,
     pub vms: Vec<VmRow>,
     pub page: Page,
+    editor: Option<detail::Editor>,
     pub form: create::NewForm,
     /// The VM page's "grow disk to" field, in GB.
     pub resize_input: Entity<InputState>,
@@ -305,6 +310,7 @@ impl FerroApp {
             focus,
             vms: Vec::new(),
             page: Page::Empty,
+            editor: None,
             form: create::NewForm::new(name_input, disk_input),
             resize_input,
             jobs: Vec::new(),
@@ -448,6 +454,7 @@ impl FerroApp {
             Page::New | Page::NewBottle => true,
         };
         if !valid {
+            self.editor = None;
             self.page = self.default_page();
         }
         cx.notify();
@@ -493,8 +500,12 @@ impl FerroApp {
     }
 
     pub fn edit(&mut self, name: &str, f: impl FnOnce(&mut VmConfig), cx: &mut Context<Self>) {
-        let result = manager::edit(name, f);
-        self.report("Couldn't save settings", result, cx);
+        if let Some(editor) = &mut self.editor
+            && editor.draft.name == name
+        {
+            f(&mut editor.draft);
+            cx.notify();
+        }
     }
 
     pub fn clone_vm(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -560,6 +571,7 @@ impl FerroApp {
                     if restore {
                         let result = manager::restore_snapshot(&name, &id);
                         if this.report(&format!("Couldn't restore {name}"), result, cx).is_some() {
+                            this.editor = None;
                             this.info(format!("Restored {name} to {when}."), cx);
                         }
                     } else {
@@ -766,10 +778,17 @@ impl Render for FerroApp {
             .size_full()
             .flex()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NewVm, window, cx| this.open_new(window, cx)))
-            .on_action(cx.listener(|this, _: &NewBottle, window, cx| this.open_new_bottle(None, window, cx)))
-            // Drop a Windows program anywhere to run it.
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
+            .when(self.editor.is_some(), |root| {
+                root.key_context("VmSettings")
+                    .on_action(cx.listener(|this, _: &SaveSettings, window, cx| this.close_editor(true, window, cx)))
+                    .on_action(cx.listener(|this, _: &CancelSettings, window, cx| this.close_editor(false, window, cx)))
+            })
+            .when(self.editor.is_none(), |root| {
+                root.on_action(cx.listener(|this, _: &NewVm, window, cx| this.open_new(window, cx)))
+                    .on_action(cx.listener(|this, _: &NewBottle, window, cx| this.open_new_bottle(None, window, cx)))
+                    // Drop a Windows program anywhere to run it.
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
+            })
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
@@ -779,8 +798,11 @@ impl Render for FerroApp {
                     .h_full()
                     .min_w_0()
                     .children(self.new_release.clone().map(|r| self.render_release(r, cx)))
-                    .children(self.banner.clone().map(|b| self.render_banner(b, cx)))
+                    .when(self.editor.is_none(), |pane| {
+                        pane.children(self.banner.clone().map(|b| self.render_banner(b, cx)))
+                    })
                     .child(div().flex_1().min_h_0().child(content)),
             )
+            .children(self.render_editor(cx))
     }
 }

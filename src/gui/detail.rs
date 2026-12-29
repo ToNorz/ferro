@@ -9,7 +9,8 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_f
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::widgets::{icon_tile, page, section, setting_row, status_pill, stepper};
+mod settings;
+use super::widgets::{status_color, status_dot, stepper};
 use super::{FerroApp, VmRow};
 use crate::config::{Arch, Engine, GuestOs, NetworkMode, VmConfig};
 use crate::machine;
@@ -17,118 +18,149 @@ use crate::manager::{self, DISPLAY_PRESETS, Status};
 use crate::network::{self, Endpoint, Helper};
 use crate::runner::ControlSignal;
 use crate::util::{format_size, format_time};
+pub(super) use settings::Editor;
+use settings::{Pane, section, setting_row};
 
 impl FerroApp {
     pub fn render_detail(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut children = vec![self.render_header(vm, cx).into_any_element()];
-        if vm.status.is_running() {
-            children.push(
-                h_flex()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(cx.theme().secondary)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(IconName::Info).flex_shrink_0())
-                    .child("Running in its own window. Changes here apply the next time it starts.")
-                    .into_any_element(),
-            );
-        }
-        children.push(self.resource_overview(vm, cx).into_any_element());
-        children.push(self.hardware_section(vm, cx).into_any_element());
-        if vm.config.os != GuestOs::Macos {
-            children.push(self.boot_section(vm, cx).into_any_element());
-        }
-        children.push(self.network_section(vm, cx).into_any_element());
-        children.push(self.snapshots_section(vm, cx).into_any_element());
-        children.push(self.shares_section(vm, cx).into_any_element());
-        children.push(self.integration_section(vm, cx).into_any_element());
-        children.push(self.location_section(vm, cx).into_any_element());
-        // Per-VM id so each VM page keeps its own scroll position.
-        page(format!("detail-{}", vm.name), children)
-    }
-
-    fn render_header(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let c = &vm.config;
-        let platform = match (c.os, c.engine(), c.is_emulated()) {
-            (GuestOs::Macos, _, _) => String::new(),
-            (_, _, true) => " · Intel / AMD mode (slower)".to_string(),
-            (_, Engine::Qemu, false) => " · More compatible mode".to_string(),
-            (_, Engine::Ferro, false) => " · Experimental mode".to_string(),
-            (_, Engine::Apple, false) => " · Apple silicon".to_string(),
-        };
-        let subtitle = format!(
-            "{}{platform}  ·  {} CPU cores  ·  {} memory  ·  {} storage",
-            c.os,
-            c.cpus,
-            format_size(c.memory_mib << 20),
-            format_size(vm.disk_size)
-        );
-        let status = match (vm.status, &vm.ip) {
-            (Status::Running(_), Some(ip)) => format!("Running · Network address {ip}"),
-            (s, _) => s.label().to_string(),
-        };
-        v_flex()
-            .gap_4()
-            .px_5()
-            .py_5()
-            .rounded_xl()
-            .border_1()
-            .border_color(cx.theme().primary.opacity(0.28))
-            .bg(cx.theme().primary.opacity(0.045))
-            .child(
-                h_flex()
-                    .gap_4()
-                    .child(icon_tile(FerroApp::os_icon(c.os), 76., cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).truncate().child(vm.name.clone()))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(subtitle)),
-                    )
-                    .child(status_pill(vm.status, status, cx)),
-            )
-            .child(self.render_actions(vm, cx))
-    }
-
-    /// A quick dashboard summary before the editable settings below.
-    fn resource_overview(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let c = &vm.config;
-        let items = [
-            ("CPU CORES", c.cpus.to_string()),
-            ("MEMORY", format_size(c.memory_mib << 20)),
-            ("STORAGE", format!("{} used", format_size(vm.disk_usage))),
-        ];
-        h_flex().gap_3().children(items.into_iter().map(|(label, value)| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .px_4()
-                .py_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().group_box.opacity(0.72))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(value))
-        }))
-    }
-
-    fn render_actions(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = vm.name.clone();
+        let copy = name.clone();
+        let delete = name.clone();
+        let toolbar = h_flex()
+            .h(px(56.))
+            .flex_shrink_0()
+            .px_4()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(Self::os_icon(vm.config.os).size(px(22.)))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(vm.name.clone()))
+            .child(
+                Button::new("clone")
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .disabled(vm.status.is_running() || vm.status == Status::Incomplete)
+                    .tooltip("Make a Copy")
+                    .on_click(cx.listener(move |this, _, _, cx| this.clone_vm(&copy, cx))),
+            )
+            .child(
+                Button::new("delete")
+                    .ghost()
+                    .icon(Icon::empty().path("ferro/trash.svg"))
+                    .disabled(vm.status.is_running())
+                    .tooltip("Delete Virtual Machine")
+                    .on_click(cx.listener(move |this, _, window, cx| this.delete_vm(&delete, window, cx))),
+            )
+            .child(div().h(px(20.)).w(px(1.)).bg(cx.theme().border))
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .icon(IconName::Settings)
+                    .label("Settings")
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_editor(&name, window, cx))),
+            );
+        v_flex().size_full().child(toolbar).child(div().flex_1().min_h_0().child(self.overview(vm, cx)))
+    }
+
+    fn overview(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = &vm.config;
+        let name = vm.name.clone();
+        let launch = match vm.status {
+            Status::Stopped => Some("Start"),
+            Status::Suspended => Some("Resume"),
+            _ => None,
+        };
+        let screen = v_flex()
+            .relative()
+            .w_full()
+            .h(px(240.))
+            .rounded_xl()
+            .overflow_hidden()
+            .bg(rgb(0x292340))
+            .items_center()
+            .justify_center()
+            .child(img("ferro/landscape.svg").rounded_xl().absolute().size_full().object_fit(ObjectFit::Cover))
+            .when_some(launch, |screen, label| {
+                screen.child(
+                    v_flex()
+                        .id("launch")
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .child(
+                            h_flex()
+                                .size(px(68.))
+                                .rounded_full()
+                                .justify_center()
+                                .bg(white())
+                                .shadow_md()
+                                .hover(|s| s.bg(rgb(0xffe6d5)))
+                                .child(Icon::new(IconName::Play).size(px(32.)).ml_1().text_color(rgb(0x281f36))),
+                        )
+                        .child(
+                            div()
+                                .px_3()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(black().opacity(0.56))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(white())
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.start(&name, false, false, cx))),
+                )
+            })
+            .when(launch.is_none(), |screen| {
+                screen.child(div().rounded_lg().bg(black().opacity(0.6)).text_color(white()).px_4().py_2().child(
+                    if vm.status.is_running() { "Running in a separate window" } else { "Installation incomplete" },
+                ))
+            });
+        let network = match c.network {
+            NetworkMode::Nat => "NAT",
+            NetworkMode::Shared => "Shared",
+            NetworkMode::Bridged => "Bridged",
+            NetworkMode::None => "Disconnected",
+        };
+        let items = [
+            ("System", format!("{} · {}", c.os, c.arch)),
+            ("Engine", c.engine().to_string()),
+            ("CPU cores", c.cpus.to_string()),
+            ("Memory", format_size(c.memory_mib << 20)),
+            ("Storage", format!("{} used of {}", format_size(vm.disk_usage), format_size(vm.disk_size))),
+            ("Network", vm.ip.as_ref().map_or_else(|| network.to_string(), |ip| format!("{network} · {ip}"))),
+        ];
+        let theme = cx.theme();
+        let row = |label: &'static str| {
+            h_flex().justify_between().h(px(34.)).text_sm().child(div().text_color(theme.muted_foreground).child(label))
+        };
+        let details = v_flex()
+            .w_full()
+            .child(
+                row("Status")
+                    .child(h_flex().gap_2().child(status_dot(status_color(vm.status, cx))).child(vm.status.label())),
+            )
+            .children(
+                items
+                    .into_iter()
+                    .map(|(label, value)| row(label).border_t_1().border_color(theme.border.opacity(0.6)).child(value)),
+            );
+        div().id(SharedString::from(format!("overview-{}", vm.name))).size_full().overflow_y_scroll().child(
+            v_flex()
+                .w_full()
+                .max_w(px(528.))
+                .mx_auto()
+                .p_6()
+                .gap_4()
+                .child(screen)
+                .children(self.render_actions(vm, cx))
+                .child(details),
+        )
+    }
+
+    fn render_actions(&self, vm: &VmRow, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut primary: Vec<AnyElement> = Vec::new();
-        let n = name.clone();
+        let n = vm.name.clone();
         match vm.status {
             Status::Running(_) => {
                 let (a, b, c) = (n.clone(), n.clone(), n.clone());
@@ -162,15 +194,7 @@ impl FerroApp {
                 );
             }
             Status::Suspended => {
-                let (a, b) = (n.clone(), n.clone());
-                primary.push(
-                    Button::new("resume")
-                        .primary()
-                        .icon(IconName::Play)
-                        .label("Resume")
-                        .on_click(cx.listener(move |this, _, _, cx| this.start(&a, false, false, cx)))
-                        .into_any_element(),
-                );
+                let b = n.clone();
                 primary.push(
                     Button::new("discard")
                         .label("Discard saved session")
@@ -183,15 +207,6 @@ impl FerroApp {
                 );
             }
             Status::Stopped => {
-                let a = n.clone();
-                primary.push(
-                    Button::new("start")
-                        .primary()
-                        .icon(IconName::Play)
-                        .label("Start")
-                        .on_click(cx.listener(move |this, _, _, cx| this.start(&a, false, false, cx)))
-                        .into_any_element(),
-                );
                 if vm.config.os == GuestOs::Macos {
                     let b = n.clone();
                     primary.push(
@@ -205,50 +220,52 @@ impl FerroApp {
             Status::Incomplete => {}
         }
 
-        let stopped = !vm.status.is_running();
-        let (a, c) = (name.clone(), name.clone());
-        h_flex()
-            .gap_2()
-            .flex_wrap()
-            .children(primary)
-            .child(div().flex_1())
-            .child(
-                Button::new("clone")
-                    .ghost()
-                    .icon(IconName::Copy)
-                    .label("Make a Copy")
-                    .disabled(!stopped || vm.status == Status::Incomplete)
-                    .tooltip("Copy this VM. The copy shares disk space with it until either one changes.")
-                    .on_click(cx.listener(move |this, _, _, cx| this.clone_vm(&a, cx))),
-            )
-            .child(
-                Button::new("delete")
-                    .ghost()
-                    .icon(IconName::Delete)
-                    .label("Delete")
-                    .disabled(!stopped)
-                    .on_click(cx.listener(move |this, _, window, cx| this.delete_vm(&c, window, cx))),
-            )
+        (!primary.is_empty())
+            .then(|| h_flex().gap_2().justify_center().flex_wrap().children(primary).into_any_element())
     }
 
-    fn hardware_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn system_section(&self, vm: &VmRow, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = vm.name.clone();
         let c = &vm.config;
         let host_cpus = machine::host_cpu_count() as u64;
         let host_gib = (machine::host_memory_bytes() >> 30).max(1);
         let max_gib = manager::max_memory_gib();
-        let running = vm.status.is_running();
 
-        let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
+        let n1 = name.clone();
         let cpus =
             stepper("cpus", c.cpus as u64, 1, host_cpus, 1, format!("{}", c.cpus), false, cx, move |this, v, cx| {
                 this.edit(&n1, |c| c.cpus = v as usize, cx)
             });
-        let mem_gib = (c.memory_mib / 1024).max(1);
-        let memory =
-            stepper("memory", mem_gib, 1, max_gib, 1, format!("{mem_gib} GB"), false, cx, move |this, v, cx| {
-                this.edit(&n2, |c| c.memory_mib = v * 1024, cx)
-            });
+
+        let memory = h_flex()
+            .gap_3()
+            .child(div().w(px(190.)).child(gpui_kit::component::slider::Slider::new(&editor.memory)))
+            .child(div().min_w(px(74.)).text_sm().child(format!("{} MiB", c.memory_mib)));
+        let mut rows = vec![
+            setting_row("Architecture", None, c.arch.to_string(), cx),
+            setting_row("CPU Cores", Some(format!("{host_cpus} cores available on this Mac")), cpus, cx),
+            setting_row("Memory", Some(format!("Recommended maximum of {max_gib} GiB of {host_gib} GiB")), memory, cx),
+        ];
+        if c.os != GuestOs::Macos {
+            rows.push(self.engine_row(vm, cx).into_any_element());
+        }
+        if c.engine() != Engine::Qemu {
+            let n = name.clone();
+            rows.push(setting_row(
+                "Fixed memory",
+                Some("Keep the full allocation when macOS needs memory. Leave enough for your Mac.".into()),
+                Switch::new("fixed-memory")
+                    .checked(c.fixed_memory)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.edit(&n, |c| c.fixed_memory = *on, cx))),
+                cx,
+            ));
+        }
+        section("Hardware", rows, cx)
+    }
+
+    fn drive_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let n3 = vm.name.clone();
+        let running = vm.status.is_running();
         let disk = h_flex()
             .gap_2()
             .child(div().w(px(110.)).child(Input::new(&self.resize_input).suffix("GB").disabled(running)))
@@ -260,6 +277,31 @@ impl FerroApp {
                     .tooltip("Raise the maximum storage this virtual machine can use.")
                     .on_click(cx.listener(move |this, _, window, cx| this.resize_disk(&n3, window, cx))),
             );
+        section(
+            "Disk Image",
+            vec![
+                setting_row("Image", None, "disk.img", cx),
+                setting_row("Capacity", None, format_size(vm.disk_size), cx),
+                setting_row(
+                    "Storage",
+                    Some(format!(
+                        "{} of {} used · {} free on this Mac{}",
+                        format_size(vm.disk_usage),
+                        format_size(vm.disk_size),
+                        format_size(crate::bundle::free_space()),
+                        if running { " · shut down to grow it" } else { "" }
+                    )),
+                    disk,
+                    cx,
+                ),
+            ],
+            cx,
+        )
+    }
+
+    fn display_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = &vm.config;
+        let name = vm.name.clone();
         let display = h_flex().max_w(px(320.)).gap_1().flex_wrap().children(DISPLAY_PRESETS.iter().map(|&(w, h)| {
             let selected = c.display.width == w && c.display.height == h;
             let n = name.clone();
@@ -269,47 +311,23 @@ impl FerroApp {
                 .when(selected, |b| b.primary())
                 .when(!selected, |b| b.ghost())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let result = manager::set_display(&n, w, h);
-                    this.report("Couldn't save settings", result, cx);
+                    this.edit(
+                        &n,
+                        |c| {
+                            c.display.width = w;
+                            c.display.height = h;
+                        },
+                        cx,
+                    );
                 }))
         }));
 
-        let mut rows = vec![
-            setting_row("CPU cores", Some(format!("This Mac has {host_cpus}")), cpus, cx),
-            setting_row("Memory", Some(format!("Up to {max_gib} GB of this Mac's {host_gib} GB")), memory, cx),
-            setting_row(
-                "Storage",
-                Some(format!(
-                    "{} of {} used · {} free on this Mac{}",
-                    format_size(vm.disk_usage),
-                    format_size(vm.disk_size),
-                    format_size(crate::bundle::free_space()),
-                    if running { " · shut down to grow it" } else { "" }
-                )),
-                disk,
-                cx,
-            ),
-            setting_row(
-                "Screen size",
-                Some("Starting size. The screen adjusts when you resize the window.".into()),
-                display,
-                cx,
-            ),
-        ];
-        if c.engine() != Engine::Qemu {
-            let n = name.clone();
-            rows.insert(
-                2,
-                setting_row(
-                    "Fixed memory",
-                    Some("Keep the full allocation when macOS needs memory. Leave enough for your Mac.".into()),
-                    Switch::new("fixed-memory").checked(c.fixed_memory).on_click(
-                        cx.listener(move |this, on: &bool, _, cx| this.edit(&n, |c| c.fixed_memory = *on, cx)),
-                    ),
-                    cx,
-                ),
-            );
-        }
+        let mut rows = vec![setting_row(
+            "Screen size",
+            Some("Starting size. The screen adjusts when you resize the window.".into()),
+            display,
+            cx,
+        )];
         if c.os == GuestOs::Linux && c.engine() == Engine::Apple {
             let n = name.clone();
             rows.push(setting_row(
@@ -321,7 +339,7 @@ impl FerroApp {
                 cx,
             ));
         }
-        section("Performance", rows, cx)
+        section("Resolution", rows, cx)
     }
 
     fn boot_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -368,8 +386,7 @@ impl FerroApp {
         if c.os == GuestOs::Linux {
             rows.extend(self.kernel_rows(vm, cx));
         }
-        rows.push(self.engine_row(vm, cx).into_any_element());
-        section("Startup & system", rows, cx)
+        section("Boot Media", rows, cx)
     }
 
     /// Linux: boot a kernel (and initrd) directly instead of through EFI. The Ferro engine
@@ -605,7 +622,7 @@ impl FerroApp {
         .detach();
     }
 
-    fn snapshots_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn snapshots_section(&self, vm: &VmRow, dirty: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let running = vm.status.is_running();
         let mut rows: Vec<AnyElement> = vm
             .snapshots
@@ -625,7 +642,7 @@ impl FerroApp {
                             Button::new(SharedString::from(format!("restore-{}", s.id)))
                                 .small()
                                 .label("Restore…")
-                                .disabled(running)
+                                .disabled(dirty || running)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.snapshot_action(&n1, &id1, true, window, cx)
                                 })),
@@ -659,11 +676,11 @@ impl FerroApp {
                 .small()
                 .icon(IconName::Plus)
                 .label("Save Restore Point")
-                .disabled(running || vm.status == Status::Incomplete)
+                .disabled(dirty || running || vm.status == Status::Incomplete)
                 .on_click(cx.listener(move |this, _, _, cx| this.take_snapshot(&name, cx))),
             cx,
         ));
-        section("Restore points", rows, cx)
+        section("Restore Points", rows, cx)
     }
 
     fn shares_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -737,7 +754,10 @@ impl FerroApp {
                 move |this, _, _, cx| {
                     let name = name.clone();
                     this.pick_path(true, "Share", cx, move |this, path, cx| {
-                        let share = manager::shared_folder_for(&this.vm(&name).unwrap().config, &path);
+                        let Some(editor) = &this.editor else {
+                            return;
+                        };
+                        let share = manager::shared_folder_for(&editor.draft, &path);
                         if let Some(share) = this.report("Couldn't share that folder", share, cx) {
                             this.edit(&name, |c| c.shared_folders.push(share), cx)
                         }
@@ -746,10 +766,10 @@ impl FerroApp {
             )),
             cx,
         ));
-        section("Folders shared with this virtual machine", rows, cx)
+        section("Shared Directories", rows, cx)
     }
 
-    fn integration_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn integration_section(&self, vm: &VmRow, pane: Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = &vm.config;
         // These integrations come from Apple's Virtualization framework, or Ferro's own VMM.
         let apple = c.engine() == Engine::Apple;
@@ -763,16 +783,20 @@ impl FerroApp {
                     this.edit(&name, |c| f(c, on), cx)
                 }))
             };
-        let mut rows = vec![
-            setting_row("Sound", None, toggle("audio", c.audio, |c, v| c.audio = v, cx), cx),
-            setting_row(
-                "Microphone",
-                Some("Let the virtual machine use this Mac's microphone.".into()),
-                toggle("mic", c.microphone, |c, v| c.microphone = v, cx),
-                cx,
-            ),
-        ];
-        if c.os == GuestOs::Linux && (apple || ferro) {
+        let mut rows = if pane == Pane::Sound {
+            vec![
+                setting_row("Sound", None, toggle("audio", c.audio, |c, v| c.audio = v, cx), cx),
+                setting_row(
+                    "Microphone",
+                    Some("Let the virtual machine use this Mac's microphone.".into()),
+                    toggle("mic", c.microphone, |c, v| c.microphone = v, cx),
+                    cx,
+                ),
+            ]
+        } else {
+            vec![]
+        };
+        if pane == Pane::Sharing && c.os == GuestOs::Linux && (apple || ferro) {
             rows.push(setting_row(
                 "Copy and paste",
                 Some("Copy text between your Mac and Linux. May need the copy and paste helper inside Linux.".into()),
@@ -780,7 +804,7 @@ impl FerroApp {
                 cx,
             ));
         }
-        if linux {
+        if linux && pane == Pane::Input {
             rows.push(setting_row(
                 "Trackpad scrolling",
                 Some("Accumulate small two-finger movements into wheel steps for Linux. Toggle live in View.".into()),
@@ -796,15 +820,13 @@ impl FerroApp {
                 toggle("capture-full-screen", c.capture_full_screen, |c, v| c.capture_full_screen = v, cx),
                 cx,
             ));
+        }
+        if linux && pane == Pane::System {
             let availability = machine::rosetta_availability();
             let name = vm.name.clone();
-            // Turning it on installs Rosetta on the Mac first if it isn't there yet.
             let control = Switch::new("rosetta").checked(c.rosetta).disabled(availability == "not supported").on_click(
                 cx.listener(move |this, on: &bool, _, cx| {
                     let on = *on;
-                    if on && machine::rosetta_availability() == "not installed" {
-                        this.install_rosetta(cx);
-                    }
                     this.edit(&name, |c| c.rosetta = on, cx)
                 }),
             );
@@ -812,16 +834,18 @@ impl FerroApp {
                 "Run Intel Linux apps",
                 Some(match (c.rosetta, self.rosetta_installing()) {
                     (_, true) => "Setting up Apple's Intel app support on this Mac…".to_string(),
-                    (true, false) => "Lets this Apple silicon Linux system run apps made for Intel Macs.".to_string(),
-                    (false, false) => {
-                        "Run apps made for Intel Macs inside this Apple silicon Linux system.".to_string()
+                    (true, false) => {
+                        "Run x86_64 Linux binaries using Rosetta. Saving may start installation on this Mac."
+                            .to_string()
                     }
+                    (false, false) => "Use Rosetta to run x86_64 Linux binaries.".to_string(),
                 }),
                 control,
                 cx,
             ));
         }
-        if (apple && c.os != GuestOs::Macos || ferro)
+        if pane == Pane::System
+            && (apple && c.os != GuestOs::Macos || ferro)
             && unsafe { objc2_virtualization::VZGenericPlatformConfiguration::isNestedVirtualizationSupported() }
         {
             rows.push(setting_row(
@@ -838,7 +862,13 @@ impl FerroApp {
                 cx,
             ));
         }
-        section("Sharing & devices", rows, cx)
+        let title = match pane {
+            Pane::Sound => "Audio Devices",
+            Pane::Sharing => "Clipboard",
+            Pane::Input => "Keyboard & Trackpad",
+            _ => "Virtualization",
+        };
+        (!rows.is_empty()).then(|| section(title, rows, cx).into_any_element())
     }
 
     fn location_section(&self, vm: &VmRow, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -933,13 +963,13 @@ impl FerroApp {
             };
             h_flex()
                 .gap_1()
-                .child(pick("engine-apple", "Recommended", Engine::Apple, cx))
-                .child(pick("engine-qemu", "More compatible", Engine::Qemu, cx))
-                .when(c.os == GuestOs::Linux, |d| d.child(pick("engine-ferro", "Experimental", Engine::Ferro, cx)))
+                .child(pick("engine-apple", "Apple", Engine::Apple, cx))
+                .child(pick("engine-qemu", "QEMU", Engine::Qemu, cx))
+                .when(c.os == GuestOs::Linux, |d| d.child(pick("engine-ferro", "Ferro", Engine::Ferro, cx)))
                 .into_any_element()
         } else {
             div().into_any_element()
         };
-        setting_row("Virtual machine mode", Some(hint), control, cx)
+        setting_row("Engine", Some(hint), control, cx)
     }
 }

@@ -8,6 +8,18 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Changed
+
+- Select a VM in the redesigned library to start or resume it and see its
+  status, hardware, disk usage and network details.
+- Open **Settings** to configure a VM by category. Adjust memory with a slider,
+  choose an engine under System, or open a device or drive directly.
+- Save configuration changes with **Save** (⌘S) or discard them with **Cancel**
+  (Esc). Ferro checks for changes on disk before saving. Disk resizing,
+  snapshot actions and network helper operations still take effect immediately.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added
@@ -266,7 +278,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/tonorz/ferro/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/tonorz/ferro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tonorz/ferro/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/tonorz/ferro/compare/v0.5.1...v0.6.0

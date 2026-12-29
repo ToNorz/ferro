@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::bundle::{self, Bundle};
-use crate::config::{Arch, Display, Engine, GuestOs, SharedFolder, VmConfig};
+use crate::config::{Arch, Engine, GuestOs, SharedFolder, VmConfig};
 use crate::machine;
 use crate::runner::ControlSignal;
 
@@ -122,10 +122,23 @@ pub fn qemu_status(arch: Arch) -> Result<crate::qemu::Install, String> {
     crate::qemu::find(arch).map_err(|e| format!("{e:#}"))
 }
 
-/// Load, modify and save a VM's config.
-pub fn edit(name: &str, f: impl FnOnce(&mut VmConfig)) -> Result<()> {
-    let mut b = Bundle::open(name)?;
-    f(&mut b.config);
+/// Do not overwrite a config changed by another process while the editor was open.
+pub fn save_settings(original: &VmConfig, draft: &VmConfig) -> Result<()> {
+    if original == draft {
+        return Ok(());
+    }
+    let mut b = Bundle::open(&original.name)?;
+    if b.config != *original {
+        bail!("Settings changed on disk. Cancel and reopen settings to load the latest version.");
+    }
+    if (original.engine() != draft.engine()
+        || original.network != draft.network
+        || original.bridge_interface != draft.bridge_interface)
+        && matches!(status_of(&b), Status::Running(_) | Status::Suspended)
+    {
+        bail!("Shut down the VM before changing the engine or network.");
+    }
+    b.config = draft.clone();
     b.save()
 }
 
@@ -368,10 +381,6 @@ pub fn resize_disk(name: &str, size: u64) -> Result<()> {
 
 pub const DISPLAY_PRESETS: [(u32, u32); 4] = [(1280, 800), (1920, 1080), (1920, 1200), (2560, 1600)];
 
-pub fn set_display(name: &str, width: u32, height: u32) -> Result<()> {
-    edit(name, |c| c.display = Display { width, height, ..c.display.clone() })
-}
-
 /// Find a guest's IP by looking its MAC address up in macOS's NAT DHCP leases.
 pub fn guest_ip(cfg: &VmConfig) -> Option<String> {
     if !crate::network::uses_host_dhcp(cfg) {
@@ -486,7 +495,14 @@ mod tests {
         let id = take_snapshot("snap").unwrap();
         fs::write(b.disk_path(), "after").unwrap();
         fs::write(b.saved_state_path(), "session").unwrap();
-        edit("snap", |c| c.cpus = 4).unwrap();
+        let mut draft = b.config.clone();
+        draft.cpus = 4;
+        save_settings(&b.config, &draft).unwrap();
+        assert_eq!(Bundle::open("snap").unwrap().config, draft);
+        let mut stale = b.config.clone();
+        stale.memory_mib = 3072;
+        assert!(save_settings(&b.config, &stale).is_err());
+        assert_eq!(Bundle::open("snap").unwrap().config, draft);
 
         let snaps = snapshots(&b);
         assert_eq!(snaps.len(), 1);

@@ -74,10 +74,10 @@ impl FerroApp {
         let none = || div().px_2().py_1().text_sm().text_color(theme.muted_foreground);
 
         v_flex()
-            .w(px(272.))
+            .w(px(250.))
             .h_full()
             .flex_shrink_0()
-            .bg(theme.sidebar)
+            .bg(if theme.is_dark() { rgb(0x1e1e21) } else { rgb(0xf2f2f5) })
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(
@@ -88,12 +88,10 @@ impl FerroApp {
                     .pr_3()
                     .justify_between()
                     .child(
-                        h_flex().gap_2().child(app_icon(18.)).child(
-                            v_flex()
-                                .gap_0p5()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Ferro"))
-                                .child(div().text_xs().text_color(theme.muted_foreground).child("Virtual machines")),
-                        ),
+                        h_flex()
+                            .gap_2()
+                            .child(app_icon(22.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Ferro")),
                     )
                     .child(
                         Button::new("sidebar-new")
@@ -112,13 +110,13 @@ impl FerroApp {
                     .overflow_y_scroll()
                     .px_2()
                     .gap_0p5()
-                    .child(heading("Library"))
+                    .child(heading("Virtual Machines"))
                     .children(rows)
                     .when(self.vms.is_empty() && self.jobs.is_empty(), |d| {
                         d.child(none().child("No virtual machines yet"))
                     })
                     .child(
-                        h_flex().mt_4().justify_between().child(heading("Windows apps")).child(
+                        h_flex().mt_4().justify_between().child(heading("Windows Apps")).child(
                             Button::new("sidebar-new-bottle")
                                 .icon(IconName::Plus)
                                 .ghost()
@@ -127,7 +125,7 @@ impl FerroApp {
                                 .on_click(cx.listener(|this, _, window, cx| this.open_new_bottle(None, window, cx))),
                         ),
                     )
-                    .when(bottle_rows.is_empty(), |d| d.child(none().child("Run Windows apps without a VM")))
+                    .when(bottle_rows.is_empty(), |d| d.child(none().child("Drop an .exe to get started")))
                     .children(bottle_rows),
             )
             .child(
@@ -177,20 +175,20 @@ impl FerroApp {
             .gap_2p5()
             .rounded_lg()
             .cursor_pointer()
-            .border_1()
-            .when(selected, |d| d.border_color(theme.primary.opacity(0.32)).bg(theme.primary.opacity(0.09)))
-            .when(!selected, |d| d.border_color(theme.sidebar_border.opacity(0.18)))
-            .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent.opacity(0.5))))
-            .child(icon_tile(icon, 36., cx))
+            .when(selected, |d| d.bg(rgb(0x1264cc)).text_color(white()))
+            .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
+            .child(icon_tile(icon, 40., cx))
             .child(
                 v_flex()
                     .min_w_0()
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.to_string()))
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(status_dot(dot))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
+                        h_flex().gap_1p5().child(status_dot(if selected { white().opacity(0.8) } else { dot })).child(
+                            div()
+                                .text_xs()
+                                .text_color(if selected { white().opacity(0.95) } else { theme.muted_foreground })
+                                .child(status),
+                        ),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(page.clone(), cx)))

@@ -176,10 +176,17 @@ whether to shut it down, suspend it or force it off.
 
 ## Guides
 
+### Editing a virtual machine
+
+Select the VM in the library and open **Settings**. Choose a category in the
+sidebar, then use **Save** (⌘S) to apply changes or **Cancel** (Esc) to discard
+them. Resizing a disk, managing snapshots and starting or stopping network
+helpers take effect immediately.
+
 ### Linux desktop on Apple Virtualization
 
 Use the VM window’s **View** menu to try these settings for the current session.
-To keep a setting for future starts, use the VM page in the library.
+To keep a setting for future starts, open **Settings → Display** for Retina or **Settings → Input** for trackpad and shortcut options.
 
 - **Retina Resolution** requests the display’s backing pixels. On a 2× screen, a
   900 × 540 window requests 1800 × 1080 pixels. Try 200% scaling in Linux for
@@ -189,7 +196,7 @@ To keep a setting for future starts, use the VM page in the library.
 - **Trackpad Scrolling** converts two-finger motion, including momentum, into
   horizontal and vertical wheel steps. Try it if scrolling skips or jumps. Physical
   mouse wheel events still go straight to the guest. Linux sees a USB pointer.
-- **Capture shortcuts in full screen** on the VM page sends system shortcuts to
+- **Capture shortcuts in full screen** under **Input** sends system shortcuts to
   Linux when you enter full screen. Move the pointer to the top and choose
   **Machine → Capture System Keys** to release them. Leaving full screen restores
   the previous capture setting.
@@ -202,7 +209,7 @@ ordinary pressure. Critical pressure triggers an immediate request and allows a
 50% floor. The target never goes below 1 GB for guests configured with at least
 1 GB. These are requests to the guest driver.
 
-**Performance → Fixed memory** keeps the full target. Leave enough memory for
+**Settings → System → Fixed memory** keeps the full target. Leave enough memory for
 macOS and other apps. On an 8 GB Mac, try one 4 GB VM with automatic management
 first. Fixed memory can increase swapping on the Mac.
 
@@ -269,7 +276,7 @@ newer games, won't run in Wine. For those, use a Windows VM. Check the
 
 ### Networking
 
-Shut down the VM and open **Network → Connection**. Apple Virtualization, QEMU
+Shut down the VM and open **Settings → Network → Connection**. Apple Virtualization, QEMU
 and Ferro VMM all support the same four choices. The VM keeps its MAC address
 when you switch engines or networks.
 
@@ -373,7 +380,7 @@ it yet.
 
 ### Snapshots
 
-On the VM page, **Take Snapshot** saves the VM's disk, firmware and settings. A snapshot of a
+In **Settings → Snapshots**, **Save Restore Point** saves the VM's disk, firmware and settings. A snapshot of a
 suspended VM also keeps its running session. Snapshots are instant and share space with the
 VM's disk until it changes. Shut down or suspend the VM before taking or restoring one.
 

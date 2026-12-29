@@ -246,23 +246,18 @@ impl FerroApp {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(app_icon(58.))
-            .child(div().mt_3().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Your virtual machines"))
+            .child(app_icon(88.))
+            .child(div().mt_3().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Welcome to Ferro"))
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Create a machine to run another operating system on this Mac."),
+                    .child("Create a virtual machine or drop a Windows .exe here."),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Or run a Windows program directly: drop an .exe here."),
-            )
-            .child(
-                h_flex()
+                v_flex()
                     .mt_3()
+                    .w(px(228.))
                     .gap_2()
                     .child(
                         Button::new("empty-new")
@@ -273,6 +268,7 @@ impl FerroApp {
                     )
                     .child(
                         Button::new("empty-new-bottle")
+                            .icon(Icon::empty().path(super::WINDOWS_LOGO))
                             .label("Run Windows Apps")
                             .on_click(cx.listener(|this, _, window, cx| this.open_new_bottle(None, window, cx))),
                     ),
