@@ -38,7 +38,7 @@ pub fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement
                 .rounded_xl()
                 .border_1()
                 .border_color(cx.theme().border)
-                .bg(cx.theme().group_box.opacity(0.72))
+                .bg(cx.theme().group_box)
                 .children(rows.into_iter().enumerate().map(move |(i, row)| {
                     div().when(i + 1 < count, |d| d.border_b_1().border_color(cx.theme().border)).child(row)
                 })),
@@ -138,7 +138,7 @@ pub fn icon_tile(icon: Icon, size: f32, cx: &App) -> impl IntoElement + use<> {
         .items_center()
         .justify_center()
         .rounded(px(size * 0.22))
-        .bg(cx.theme().background)
+        .bg(cx.theme().group_box)
         .border_1()
         .border_color(cx.theme().border.opacity(0.8))
         .child(icon.size(px(size * 0.56)).text_color(cx.theme().foreground))

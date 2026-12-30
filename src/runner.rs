@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use anyhow::{Result, bail};
@@ -258,7 +259,7 @@ pub struct Ivars {
     // Live View menu overrides are local to this session.
     linux_retina: Cell<bool>,
     trackpad_scroll: Cell<bool>,
-    scroll: Cell<Scroll>,
+    scroll: Rc<Scroll>,
     capture_before_full_screen: Cell<Option<bool>>,
     memory_watch: std::cell::RefCell<MemoryWatch>,
 }
@@ -331,7 +332,7 @@ define_class!(
 
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _notification: &NSNotification) {
-            self.ivars().scroll.set(Scroll::default());
+            self.ivars().scroll.reset();
         }
 
         #[unsafe(method(windowDidEnterFullScreen:))]
@@ -426,7 +427,7 @@ define_class!(
         fn action_scroll(&self, _sender: Option<&AnyObject>) {
             let enabled = &self.ivars().trackpad_scroll;
             enabled.set(!enabled.get());
-            self.ivars().scroll.set(Scroll::default());
+            self.ivars().scroll.reset();
         }
 
         #[unsafe(method(ferroToggleCaptureKeys:))]
@@ -448,7 +449,7 @@ impl Controller {
             vm,
             linux_retina: Cell::new(bundle.config.os == GuestOs::Linux && bundle.config.linux_retina),
             trackpad_scroll: Cell::new(bundle.config.os == GuestOs::Linux && bundle.config.trackpad_scroll),
-            scroll: Cell::default(),
+            scroll: Rc::default(),
             capture_before_full_screen: Cell::new(None),
             bundle,
             opts,
@@ -871,14 +872,14 @@ impl Controller {
         }
     }
 
-    /// Only convert precise scrolls over the guest. Deliver directly to the VM
+    /// Only convert scrolls over the guest. Deliver directly to the VM
     /// view, never to the system event queue or to another window.
     fn watch_scroll(&self) {
         let this = self.retain();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let e = unsafe { event.as_ref() };
             let ivars = this.ivars();
-            if !ivars.trackpad_scroll.get() || !e.hasPreciseScrollingDeltas() {
+            if e.hasPreciseScrollingDeltas() && !ivars.trackpad_scroll.get() {
                 return event.as_ptr();
             }
             let (Some(window), Some(view)) = (ivars.window.get(), ivars.view.get()) else { return event.as_ptr() };
@@ -888,22 +889,20 @@ impl Controller {
             {
                 return event.as_ptr();
             }
-            let mut scroll = ivars.scroll.get();
-            let (dx, dy) = scroll.steps(e);
-            ivars.scroll.set(scroll);
-            if dx == 0 && dy == 0 {
-                return std::ptr::null_mut();
-            }
-            let Some(wheel) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, dy, dx, 0) else {
-                return event.as_ptr();
-            };
-            if let Some(original) = e.CGEvent() {
-                CGEvent::set_location(Some(&wheel), CGEvent::location(Some(&original)));
-                CGEvent::set_flags(Some(&wheel), CGEvent::flags(Some(&original)));
-                CGEvent::set_timestamp(Some(&wheel), CGEvent::timestamp(Some(&original)));
-            }
-            let Some(lines) = NSEvent::eventWithCGEvent(&wheel) else { return event.as_ptr() };
-            view.scrollWheel(&lines);
+            let view = view.clone();
+            let original = e.CGEvent();
+            ivars.scroll.feed(e, move |dx, dy| {
+                let Some(wheel) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, dy, dx, 0) else {
+                    return;
+                };
+                if let Some(original) = &original {
+                    CGEvent::set_location(Some(&wheel), CGEvent::location(Some(original)));
+                    CGEvent::set_flags(Some(&wheel), CGEvent::flags(Some(original)));
+                }
+                if let Some(lines) = NSEvent::eventWithCGEvent(&wheel) {
+                    view.scrollWheel(&lines);
+                }
+            });
             std::ptr::null_mut()
         });
         unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &block) };

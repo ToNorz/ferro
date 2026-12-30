@@ -8,6 +8,20 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
+### Changed
+
+- Mouse wheel clicks respond immediately, and Ferro spreads fast scrolls over
+  several frames in Ferro VMM and Linux VMs on Apple Virtualization. Sustained
+  trackpad gestures scroll more slowly. Trackpad Scrolling is on by default
+  for Linux on Apple Virtualization. Existing preferences are preserved.
+
+### Fixed
+
+- The library and Settings now use matching backgrounds, selection colors,
+  sliders and buttons in light and dark mode.
+
 ## [0.9.0] - 2026-12-29
 
 ### Changed
@@ -278,7 +292,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/tonorz/ferro/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tonorz/ferro/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/tonorz/ferro/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tonorz/ferro/compare/v0.6.0...v0.7.0

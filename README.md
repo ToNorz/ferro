@@ -193,9 +193,10 @@ To keep a setting for future starts, open **Settings → Display** for Retina or
   readable text. This draws four times as many pixels, which may slow down a
   software renderer. Press ⌥⌘R again for standard resolution. Some guests ignore
   resize requests, especially during installation.
-- **Trackpad Scrolling** converts two-finger motion, including momentum, into
-  horizontal and vertical wheel steps. Try it if scrolling skips or jumps. Physical
-  mouse wheel events still go straight to the guest. Linux sees a USB pointer.
+- **Trackpad Scrolling** converts precise mouse and trackpad movement, including
+  momentum, into paced wheel steps. It defaults to on and respects saved settings.
+  Standard mouse wheels always keep single clicks immediate and spread fast
+  bursts over several frames. Linux sees a USB pointer.
 - **Capture shortcuts in full screen** under **Input** sends system shortcuts to
   Linux when you enter full screen. Move the pointer to the top and choose
   **Machine → Capture System Keys** to release them. Leaving full screen restores

@@ -77,7 +77,7 @@ impl FerroApp {
             .w(px(250.))
             .h_full()
             .flex_shrink_0()
-            .bg(if theme.is_dark() { rgb(0x1e1e21) } else { rgb(0xf2f2f5) })
+            .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(
@@ -175,7 +175,7 @@ impl FerroApp {
             .gap_2p5()
             .rounded_lg()
             .cursor_pointer()
-            .when(selected, |d| d.bg(rgb(0x1264cc)).text_color(white()))
+            .when(selected, |d| d.bg(theme.sidebar_primary).text_color(theme.sidebar_primary_foreground))
             .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
             .child(icon_tile(icon, 40., cx))
             .child(
@@ -183,12 +183,23 @@ impl FerroApp {
                     .min_w_0()
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.to_string()))
                     .child(
-                        h_flex().gap_1p5().child(status_dot(if selected { white().opacity(0.8) } else { dot })).child(
-                            div()
-                                .text_xs()
-                                .text_color(if selected { white().opacity(0.95) } else { theme.muted_foreground })
-                                .child(status),
-                        ),
+                        h_flex()
+                            .gap_1p5()
+                            .child(status_dot(if selected {
+                                theme.sidebar_primary_foreground.opacity(0.8)
+                            } else {
+                                dot
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if selected {
+                                        theme.sidebar_primary_foreground.opacity(0.95)
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(status),
+                            ),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(page.clone(), cx)))

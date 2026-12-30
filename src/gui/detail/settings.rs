@@ -91,9 +91,6 @@ impl FerroApp {
         vm.config = editor.draft.clone();
         let pane = editor.pane;
         let theme = cx.theme().clone();
-        let dark = theme.is_dark();
-        let sidebar = if dark { 0x29292c } else { 0xeeeeef };
-        let surface = if dark { 0x202022 } else { 0xf8f8fa };
         let group = |label: &'static str| {
             div()
                 .mt_3()
@@ -115,8 +112,8 @@ impl FerroApp {
                 .rounded_md()
                 .text_sm()
                 .cursor_pointer()
-                .when(p == pane, |d| d.bg(rgb(0x126ad8)).text_color(white()))
-                .when(p != pane, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.07))))
+                .when(p == pane, |d| d.bg(theme.sidebar_primary).text_color(theme.sidebar_primary_foreground))
+                .when(p != pane, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
                 .child(
                     h_flex()
                         .size(px(21.))
@@ -138,7 +135,7 @@ impl FerroApp {
             .h_full()
             .flex_shrink_0()
             .rounded_l_xl()
-            .bg(rgb(sidebar))
+            .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -235,7 +232,7 @@ impl FerroApp {
             .min_w_0()
             .h_full()
             .rounded_r_xl()
-            .bg(rgb(surface))
+            .bg(theme.background)
             .child(
                 h_flex()
                     .h(px(50.))
@@ -311,14 +308,11 @@ impl FerroApp {
 
 pub(super) fn section(title: &str, rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     v_flex().gap_2().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.to_owned())).child(
-        v_flex()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(if cx.theme().is_dark() { rgb(0x2c2c2e) } else { rgb(0xffffff) })
-            .children(rows.into_iter().enumerate().map(|(i, row)| {
+        v_flex().rounded_lg().border_1().border_color(cx.theme().border).bg(cx.theme().group_box).children(
+            rows.into_iter().enumerate().map(|(i, row)| {
                 div().mx_3().when(i > 0, |d| d.border_t_1().border_color(cx.theme().border)).child(row)
-            })),
+            }),
+        ),
     )
 }
 

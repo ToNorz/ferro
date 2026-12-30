@@ -43,6 +43,61 @@ pub const WINDOWS_LOGO: &str = "ferro/windows.svg";
 pub const MARK: &str = "ferro/mark.svg";
 pub const MARK_ACCENT: &str = "ferro/mark-accent.svg";
 
+/// Apply the same surfaces and control colors to Ferro and GPUI components
+/// each time macOS switches appearance.
+fn sync_theme(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    Theme::update(cx, |theme| {
+        let dark = theme.is_dark();
+        let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        theme.background = color(0xf8f8fa, 0x202022);
+        theme.foreground = color(0x202024, 0xf5f5f7);
+        theme.muted_foreground = color(0x606068, 0xb8b8c0);
+        theme.border = color(0xdcdce1, 0x414145);
+        theme.group_box = color(0xffffff, 0x2c2c2e);
+        theme.group_box_foreground = theme.foreground;
+        theme.popover = theme.group_box;
+        theme.popover_foreground = theme.foreground;
+        theme.sidebar = color(0xeeeef1, 0x28282b);
+        theme.sidebar_foreground = theme.foreground;
+        theme.sidebar_border = theme.border;
+        theme.sidebar_accent = color(0xe0e0e6, 0x39393e);
+        theme.accent = theme.sidebar_accent;
+        theme.accent_foreground = theme.foreground;
+        theme.input = color(0xcdcdd4, 0x49494e);
+        theme.secondary = color(0xe9e9ef, 0x39393e);
+        theme.secondary_foreground = theme.foreground;
+        theme.secondary_hover = color(0xdddde4, 0x44444a);
+        theme.secondary_active = color(0xd1d1da, 0x505057);
+
+        theme.primary = color(0x1264cc, 0x206bd3);
+        theme.primary_hover = color(0x0e58b7, 0x2271db);
+        theme.primary_active = color(0x0b4a9c, 0x1559b5);
+        theme.primary_foreground = white();
+        theme.sidebar_primary = theme.primary;
+        theme.sidebar_primary_foreground = theme.primary_foreground;
+        theme.ring = color(0x1264cc, 0x6eaeff);
+        theme.switch = color(0xbcbcc4, 0x595960);
+        theme.switch_thumb = white();
+        theme.slider_bar = theme.primary;
+        theme.slider_thumb = white();
+        theme.progress_bar = theme.primary;
+
+        // GPUI buttons have their own palette, independent of the base colors.
+        theme.button_foreground = theme.foreground;
+        theme.button_hover = theme.secondary_hover;
+        theme.button_active = theme.secondary_active;
+        theme.button_primary = theme.primary;
+        theme.button_primary_hover = theme.primary_hover;
+        theme.button_primary_active = theme.primary_active;
+        theme.button_primary_foreground = theme.primary_foreground;
+        theme.button_secondary = theme.secondary;
+        theme.button_secondary_hover = theme.secondary_hover;
+        theme.button_secondary_active = theme.secondary_active;
+        theme.button_secondary_foreground = theme.secondary_foreground;
+    });
+}
+
 /// gpui-kit's icons plus Ferro's own artwork.
 struct Assets;
 
@@ -106,7 +161,7 @@ pub fn run() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+            sync_theme(window, cx);
             cx.new(|cx| FerroApp::new(window, cx))
         })
         .expect("failed to open the Ferro window");
@@ -270,7 +325,7 @@ impl FerroApp {
         window.focus(&focus, cx);
 
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+            sync_theme(window, cx);
         });
 
         cx.spawn(async move |this, cx| {

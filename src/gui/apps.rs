@@ -536,7 +536,7 @@ impl FerroApp {
             .rounded_xl()
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().group_box.opacity(0.52))
+            .bg(cx.theme().group_box)
             .child(
                 h_flex()
                     .gap_4()

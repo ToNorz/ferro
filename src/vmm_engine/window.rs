@@ -71,8 +71,7 @@ pub struct ViewIvars {
     shown: Cell<u64>,
     /// Linux key codes currently held down, released when the window loses focus.
     held: RefCell<BTreeSet<u16>>,
-    /// Trackpad scrolling not yet amounting to a whole notch.
-    scroll_rest: Cell<Scroll>,
+    scroll: Rc<Scroll>,
 }
 
 define_class!(
@@ -182,7 +181,7 @@ impl GuestView {
             control,
             shown: Cell::new(u64::MAX),
             held: RefCell::new(BTreeSet::new()),
-            scroll_rest: Cell::default(),
+            scroll: Rc::default(),
         });
         let view: Retained<GuestView> = unsafe { msg_send![super(this), init] };
         view.setWantsLayer(true);
@@ -210,7 +209,7 @@ impl GuestView {
     /// Let go of every key, so none stays stuck down in the guest after the window loses
     /// focus mid-press (say, for ⌘-Tab).
     fn release_all(&self) {
-        self.ivars().scroll_rest.set(Scroll::default());
+        self.ivars().scroll.reset();
         let held = std::mem::take(&mut *self.ivars().held.borrow_mut());
         self.ivars().control.with_handle(|h| held.iter().for_each(|&code| h.key(code, false)));
     }
@@ -248,19 +247,11 @@ impl GuestView {
     }
 
     fn scroll(&self, event: &NSEvent) {
-        let (dx, dy) = if event.hasPreciseScrollingDeltas() {
-            let mut rest = self.ivars().scroll_rest.get();
-            let steps = rest.steps(event);
-            self.ivars().scroll_rest.set(rest);
-            steps
-        } else {
-            (event.scrollingDeltaX().round() as i32, event.scrollingDeltaY().round() as i32)
-        };
-        // macOS: positive is content moving right/down; Linux: positive is wheel right/up.
-        let dx = dx.saturating_neg();
-        if dx != 0 || dy != 0 {
-            self.ivars().control.with_handle(|h| h.scroll(dx, dy));
-        }
+        let control = self.ivars().control.clone();
+        self.ivars().scroll.feed(event, move |dx, dy| {
+            // macOS reports content moving right as positive, Linux reports wheel right.
+            control.with_handle(|h| h.scroll(-dx, dy));
+        });
     }
 
     /// Show the screen's frame if it changed since last time.

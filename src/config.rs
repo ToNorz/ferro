@@ -169,7 +169,7 @@ impl Default for VmConfig {
             fixed_memory: false,
             display: Display::default(),
             linux_retina: false,
-            trackpad_scroll: false,
+            trackpad_scroll: true,
             capture_full_screen: false,
             network: NetworkMode::Nat,
             bridge_interface: None,
@@ -229,7 +229,7 @@ mod tests {
         assert!(cfg.bridge_interface.is_none());
         assert_eq!(cfg.engine(), Engine::Apple);
         assert!(cfg.driver_iso.is_none());
-        assert!(!cfg.fixed_memory && !cfg.linux_retina && !cfg.trackpad_scroll && !cfg.capture_full_screen);
+        assert!(!cfg.fixed_memory && !cfg.linux_retina && cfg.trackpad_scroll && !cfg.capture_full_screen);
     }
 
     #[test]
