@@ -624,7 +624,8 @@ impl<H: Hypervisor> Vm<H> {
         }
         let (mut keyboard, mut tablet) = (None, None);
         if let Some(screen) = &spec.display {
-            virtio.push((Box::new(Gpu::new(screen.clone())), Some(screen.waker().clone())));
+            let gpu = Gpu::with_display(screen.clone(), ramfb_display.is_some());
+            virtio.push((Box::new(gpu), Some(screen.waker().clone())));
             // A fresh boot: the guest hasn't shown anything yet.
             screen.set_splash(true);
         }
@@ -733,7 +734,9 @@ impl<H: Hypervisor> Vm<H> {
                 let spawned = std::thread::Builder::new().name("ramfb".into()).spawn_scoped(scope, move || {
                     while !machine.stopping() {
                         fb.refresh(&machine.memory, screen);
-                        std::thread::sleep(RAMFB_INTERVAL);
+                        // While the desktop is visible, only check for a VT switch.
+                        let interval = if screen.gpu_active() { Duration::from_millis(200) } else { RAMFB_INTERVAL };
+                        std::thread::sleep(interval);
                     }
                 });
                 if let Err(e) = spawned {

@@ -16,6 +16,8 @@ pub type hv_vcpu_t = u64;
 pub type hv_ipa_t = u64;
 /// `hv_memory_flags_t`.
 pub type hv_memory_flags_t = u64;
+/// `hv_allocate_flags_t`.
+pub type hv_allocate_flags_t = u64;
 /// `hv_reg_t`: general-purpose and special registers.
 pub type hv_reg_t = u32;
 /// `hv_sys_reg_t`: system registers, encoded as `op0:op1:CRn:CRm:op2`.
@@ -37,6 +39,7 @@ pub const HV_NO_DEVICE: hv_return_t = 0xfae9_4006_u32 as i32;
 pub const HV_DENIED: hv_return_t = 0xfae9_4007_u32 as i32;
 pub const HV_UNSUPPORTED: hv_return_t = 0xfae9_400f_u32 as i32;
 
+pub const HV_ALLOCATE_DEFAULT: hv_allocate_flags_t = 0;
 pub const HV_MEMORY_READ: hv_memory_flags_t = 1 << 0;
 pub const HV_MEMORY_WRITE: hv_memory_flags_t = 1 << 1;
 pub const HV_MEMORY_EXEC: hv_memory_flags_t = 1 << 2;
@@ -76,6 +79,8 @@ pub struct hv_vcpu_exit_t {
 unsafe extern "C" {
     pub fn hv_vm_create(config: hv_config_t) -> hv_return_t;
     pub fn hv_vm_destroy() -> hv_return_t;
+    pub fn hv_vm_allocate(addr: *mut *mut c_void, size: usize, flags: hv_allocate_flags_t) -> hv_return_t;
+    pub fn hv_vm_deallocate(addr: *mut c_void, size: usize) -> hv_return_t;
     pub fn hv_vm_map(addr: *mut c_void, ipa: hv_ipa_t, size: usize, flags: hv_memory_flags_t) -> hv_return_t;
     pub fn hv_vm_unmap(ipa: hv_ipa_t, size: usize) -> hv_return_t;
     pub fn hv_vm_get_max_vcpu_count(max_vcpu_count: *mut u32) -> hv_return_t;

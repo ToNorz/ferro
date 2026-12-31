@@ -2,9 +2,8 @@
 //! board. EDK2's `QemuRamfbDxe` allocates it, writes where it is and its format to the
 //! `fw_cfg` file `etc/ramfb`, and draws its console and GRUB's menu into it.
 //!
-//! The firmware never says when it has drawn, so a VMM thread copies the framebuffer onto
-//! the [`Screen`] a few dozen times a second, but only until the guest's virtio-gpu driver
-//! shows something of its own: from then on the GPU owns the screen.
+//! Firmware and Linux's text console draw here without notifying us. Poll less often
+//! while the desktop uses virtio-gpu, watching for a switch back to the console.
 
 use std::sync::Mutex;
 
@@ -49,6 +48,8 @@ impl Config {
 #[derive(Default)]
 pub struct Ramfb {
     config: Mutex<Option<Config>>,
+    /// Last GPU generation and firmware pixels sampled while the desktop was visible.
+    probe: Mutex<Option<(u64, Vec<u8>)>>,
     /// The firmware's logo, as it first drew it, while the screen still shows it.
     logo: Mutex<Option<Logo>>,
 }
@@ -98,6 +99,7 @@ impl Ramfb {
             log::debug!("ramfb: {}x{} at {:#x}", c.width, c.height, c.addr);
         }
         *self.config.lock().expect("ramfb lock poisoned") = config;
+        *self.probe.lock().expect("ramfb lock poisoned") = None;
     }
 
     /// Whether `pixels` still show the firmware's logo (or nothing at all). The first small
@@ -120,13 +122,16 @@ impl Ramfb {
         }
     }
 
-    /// Copy the framebuffer onto `screen`, unless the guest's GPU has taken it over or the
-    /// picture hasn't changed.
+    /// Copy new console output onto `screen` unless the GPU is drawing.
     pub fn refresh(&self, mem: &GuestMemory, screen: &Screen) {
-        if screen.gpu_active() {
+        let generation = screen.generation();
+        let Some(c) = *self.config.lock().expect("ramfb lock poisoned") else { return };
+        // Skip the memory copy while the desktop is updating.
+        let mut probe = self.probe.lock().expect("ramfb lock poisoned");
+        if screen.gpu_active() && probe.as_ref().is_none_or(|(g, _)| *g != generation) {
+            *probe = Some((generation, Vec::new()));
             return;
         }
-        let Some(c) = *self.config.lock().expect("ramfb lock poisoned") else { return };
         let row = c.width as usize * 4;
         let mut pixels = vec![0u8; row * c.height as usize];
         for (y, line) in pixels.chunks_exact_mut(row).enumerate() {
@@ -134,7 +139,24 @@ impl Ramfb {
                 return;
             }
         }
+        // A VT switch can leave the last desktop image on the GPU indefinitely.
+        // Only follow fresh console output while that image is stationary. A
+        // stale boot menu or clearing the console on entry to X mustn't win.
+        if screen.gpu_active() {
+            let changed = probe.as_ref().is_some_and(|(_, old)| !old.is_empty() && *old != pixels);
+            if !changed || !pixels.as_chunks::<4>().0.iter().any(|p| crate::display::lit(p)) {
+                *probe = Some((generation, pixels));
+                return;
+            }
+        }
+        *probe = None;
+        drop(probe);
         let mut frame = screen.frame();
+        // The GPU may have drawn while we were copying guest RAM.
+        if screen.generation() != generation {
+            return;
+        }
+        screen.set_gpu_active(false);
         if (frame.width, frame.height) == (c.width, c.height) && frame.pixels == pixels {
             return;
         }
@@ -144,7 +166,6 @@ impl Ramfb {
         frame.width = c.width;
         frame.height = c.height;
         frame.pixels = pixels;
-        drop(frame);
         screen.changed();
     }
 }
@@ -188,6 +209,32 @@ mod tests {
         mem.write(addr, &[7; 4]).unwrap();
         fb.refresh(&mem, &screen);
         assert_eq!(screen.with_frame(|f| f.pixels[0]), 1, "the GPU owns the screen now");
+    }
+
+    #[test]
+    fn only_fresh_console_output_replaces_an_idle_desktop() {
+        let mem = GuestMemory::new(RAM_BASE, 1 << 20).unwrap();
+        let screen = Screen::new(640, 480);
+        let fb = Ramfb::default();
+        fb.configure(&config(RAM_BASE, 2, 2, 8, XRGB8888));
+        mem.write(RAM_BASE, &[255; 16]).unwrap();
+        screen.set_gpu_active(true);
+        for _ in 0..3 {
+            fb.refresh(&mem, &screen);
+        }
+        assert!(screen.gpu_active(), "stale firmware image");
+        mem.write(RAM_BASE, &[0; 16]).unwrap();
+        fb.refresh(&mem, &screen);
+        assert!(screen.gpu_active(), "clearing the console");
+        mem.write(RAM_BASE, &[100; 4]).unwrap();
+        screen.changed();
+        fb.refresh(&mem, &screen);
+        fb.refresh(&mem, &screen);
+        assert!(screen.gpu_active(), "desktop was still drawing");
+        mem.write(RAM_BASE + 4, &[200; 4]).unwrap();
+        fb.refresh(&mem, &screen);
+        assert!(!screen.gpu_active());
+        screen.with_frame(|f| assert_eq!(&f.pixels[4..8], &[200; 4]));
     }
 
     #[test]

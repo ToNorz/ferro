@@ -64,6 +64,13 @@ need nothing special:
 The constants are in `layout.rs`, and `arch/aarch64/fdt.rs` describes exactly this to the
 guest. Changing one without the other is caught by the device tree tests.
 
+On Apple Silicon, `GuestMemory` pairs `hv_vm_allocate` with `hv_vm_deallocate`.
+This lets macOS charge a page once when the host fills it (for example during
+restore or a disk read) and the guest later writes to it. Mapping it into the
+guest with `hv_vm_map` is a separate step. Other platforms use anonymous `mmap`.
+Run `cargo test -p ferro-vmm --test ram_accounting -- --ignored --nocapture`
+on an Apple Silicon Mac to measure both writes and the subsequent release.
+
 Inside RAM, `arch/aarch64/linux.rs` places the kernel at the start of RAM plus the
 `text_offset` from its header, the device tree in the last 2 MiB, and the initrd just
 below the device tree.
@@ -299,9 +306,10 @@ virt board; this machine's layout is that board's, so the firmware needs no chan
   through to the variable file.
 - `devices/fw_cfg.rs`: QEMU's `fw_cfg`, with DMA, serving `bootorder` (the disks to boot
   from, which EDK2 applies on every boot) and `etc/ramfb`.
-- `devices/ramfb.rs`: the firmware draws its console into a framebuffer in RAM whose
-  address it writes to `etc/ramfb`. A thread copies it to the screen until the guest's
-  virtio-gpu shows something, since EDK2 only drives PCI display devices itself.
+- `devices/ramfb.rs` displays the firmware framebuffer configured through `etc/ramfb`.
+  Linux can keep using it for text consoles after selecting an empty virtio-gpu
+  scanout. The GPU takes over on its first visible update. While the desktop is
+  idle, Ferro checks for fresh console output to detect virtual terminal switches.
 - `devices/pci.rs`: an empty PCIe host bridge. EDK2 applies the host's boot order only if a
   PCI root bridge exists, and PCI devices will need it.
 - The vCPU starts at flash address 0 with the device tree at the start of RAM, where

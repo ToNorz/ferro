@@ -33,6 +33,25 @@ fn check(call: &'static str, ret: hv_return_t) -> Result<()> {
     if ret == HV_SUCCESS { Ok(()) } else { Err(Error::Hypervisor { call, detail: return_name(ret) }) }
 }
 
+/// Use the framework's allocator so a page written by both the VMM and a vCPU
+/// counts once in the process footprint. Ordinary mmap can charge both mappings.
+pub(crate) fn allocate_ram(len: usize) -> Result<ptr::NonNull<u8>> {
+    let mut addr = ptr::null_mut();
+    // SAFETY: addr is a valid out-pointer and GuestMemory checked the page alignment.
+    check("hv_vm_allocate", unsafe { hv_vm_allocate(&mut addr, len, HV_ALLOCATE_DEFAULT) })?;
+    ptr::NonNull::new(addr.cast())
+        .ok_or_else(|| Error::Hypervisor { call: "hv_vm_allocate", detail: "returned a null address".into() })
+}
+
+/// The range must be a live allocation from `allocate_ram` with no remaining users.
+pub(crate) unsafe fn deallocate_ram(host: ptr::NonNull<u8>, len: usize) {
+    // SAFETY: the caller owns the original allocation and has finished using it.
+    let ret = unsafe { hv_vm_deallocate(host.as_ptr().cast(), len) };
+    if ret != HV_SUCCESS {
+        log::warn!("hv_vm_deallocate failed: {}", return_name(ret));
+    }
+}
+
 /// This process's Hypervisor.framework VM.
 pub struct Hvf {
     /// Subtracted from the host counter to give the guest's, so the guest's starts near 0.

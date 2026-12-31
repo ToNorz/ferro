@@ -356,9 +356,11 @@ it yet.
   The disk image only takes up the space the guest uses: it accepts TRIM, so after
   `sudo fstrim -av` in the guest (or its weekly `fstrim.timer`) the space of deleted files
   goes back to the Mac.
-- Memory the guest frees goes back to macOS within seconds (the guest's `virtio_balloon`
-  driver reports it). With automatic memory management, macOS can also ask it to give up
-  more, dropping its disk cache first, as on the Apple engine.
+- The RAM setting limits guest memory. Activity Monitor also counts the VM process's
+  own memory, including virtual devices and display buffers. The guest's
+  `virtio_balloon` driver reports free pages for macOS to reclaim. The reported
+  footprint may take time to fall. With automatic memory management, Ferro can
+  also ask the guest to release memory under pressure.
 - With **NAT** selected, the guest gets a virtio network card on a private NAT, like the QEMU
   engine's: it's 10.0.2.15 by DHCP and reaches the Mac at 10.0.2.2. It uses the libslirp
   that comes with Ferro's QEMU.

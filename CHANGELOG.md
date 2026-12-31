@@ -8,6 +8,19 @@ out under **Changed**.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-31
+
+### Fixed
+
+- Fixed inflated Activity Monitor readings for Ferro VMM. macOS now counts a
+  guest RAM page once when both Ferro and the guest write to it. The VM process
+  still uses some additional memory for display buffers and virtual devices.
+- Fixed a black screen when Linux boots without a display manager. Ferro now
+  shows the text login and follows switches between the desktop and text consoles.
+
+After updating, shut down any running Ferro VMs and start them again to use
+these fixes.
+
 ## [0.9.1] - 2026-12-30
 
 ### Changed
@@ -292,7 +305,8 @@ First public release.
 - VM bundles (disks, saved sessions, snapshots) are readable only by their owner.
 - Builds are signed with the hardened runtime and only the virtualization entitlement.
 
-[Unreleased]: https://github.com/tonorz/ferro/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/tonorz/ferro/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/tonorz/ferro/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/tonorz/ferro/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tonorz/ferro/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/tonorz/ferro/compare/v0.7.0...v0.8.0

@@ -7,6 +7,8 @@
 
 use std::ptr::{self, NonNull};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use crate::hypervisor::hvf::{allocate_ram, deallocate_ram};
 use crate::{Error, Result};
 
 /// Guest RAM.
@@ -37,21 +39,7 @@ impl GuestMemory {
             return Err(Error::Config("guest RAM wraps past the top of the address space".into()));
         }
         let len = usize::try_from(size).map_err(|_| Error::Config("guest RAM is too large".into()))?;
-        // SAFETY: an anonymous private mapping has no preconditions; the result is checked.
-        let addr = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        if addr == libc::MAP_FAILED {
-            return Err(Error::Os { context: "allocating guest RAM", source: std::io::Error::last_os_error() });
-        }
-        let host = NonNull::new(addr.cast::<u8>()).expect("mmap returned NULL without failing");
+        let host = allocate_ram(len)?;
         Ok(GuestMemory { host, base, size })
     }
 
@@ -181,8 +169,26 @@ impl Drop for GuestMemory {
     fn drop(&mut self) {
         // SAFETY: the mapping was created in `new` with exactly this address and length, and
         // nothing can use it after drop. The backend unmaps it from the guest first.
-        unsafe { libc::munmap(self.host.as_ptr().cast(), self.size as usize) };
+        unsafe { deallocate_ram(self.host, self.size as usize) };
     }
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn allocate_ram(len: usize) -> Result<NonNull<u8>> {
+    // SAFETY: an anonymous private mapping has no preconditions; the result is checked.
+    let addr = unsafe {
+        libc::mmap(ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0)
+    };
+    if addr == libc::MAP_FAILED {
+        return Err(Error::Os { context: "allocating guest RAM", source: std::io::Error::last_os_error() });
+    }
+    Ok(NonNull::new(addr.cast()).expect("mmap returned NULL without failing"))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+unsafe fn deallocate_ram(host: NonNull<u8>, len: usize) {
+    // SAFETY: the caller passes the original mapping after its last use.
+    unsafe { libc::munmap(host.as_ptr().cast(), len) };
 }
 
 impl std::fmt::Debug for GuestMemory {

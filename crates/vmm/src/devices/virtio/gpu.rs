@@ -152,6 +152,7 @@ struct Scanout {
 /// A virtio GPU with one scanout, drawing into a [`Screen`].
 pub struct Gpu {
     screen: Screen,
+    has_ramfb: bool,
     resources: HashMap<u32, Resource>,
     resource_bytes: u64,
     scanout: Scanout,
@@ -161,7 +162,20 @@ pub struct Gpu {
 impl Gpu {
     /// A GPU showing its scanout on `screen`.
     pub fn new(screen: Screen) -> Gpu {
-        Gpu { screen, resources: HashMap::new(), resource_bytes: 0, scanout: Scanout::default(), events_read: 0 }
+        Self::with_display(screen, false)
+    }
+
+    pub(crate) fn with_display(screen: Screen, has_ramfb: bool) -> Gpu {
+        // The window and its screen can survive a guest reboot.
+        screen.set_gpu_active(false);
+        Gpu {
+            screen,
+            has_ramfb,
+            resources: HashMap::new(),
+            resource_bytes: 0,
+            scanout: Scanout::default(),
+            events_read: 0,
+        }
     }
 
     /// The host asked for a new resolution: raise a display event. The transport signals
@@ -249,15 +263,6 @@ impl Gpu {
             return cmd::ERR_INVALID_PARAMETER;
         }
         self.scanout = Scanout { resource: id, rect };
-        self.screen.set_gpu_active(true);
-        {
-            let mut frame = self.screen.frame();
-            if (frame.width, frame.height) != (rect.width, rect.height) {
-                frame.width = rect.width;
-                frame.height = rect.height;
-                frame.pixels = vec![0; rect.width as usize * rect.height as usize * 4];
-            }
-        }
         // Show what the resource holds now; flushes keep it current.
         self.copy_to_screen(Rect { x: 0, y: 0, width: rect.width, height: rect.height });
         cmd::OK_NODATA
@@ -265,8 +270,9 @@ impl Gpu {
 
     fn blank(&mut self) {
         self.scanout = Scanout::default();
+        let mut frame = self.screen.frame();
         self.screen.set_gpu_active(false);
-        *self.screen.frame() = crate::display::Frame::default();
+        *frame = crate::display::Frame::default();
         self.screen.changed();
     }
 
@@ -291,13 +297,35 @@ impl Gpu {
 
     /// Copy `rect` (in scanout coordinates) of the scanout's resource into the screen's
     /// frame, converting to its pixel format.
-    fn copy_to_screen(&mut self, rect: Rect) {
+    fn copy_to_screen(&mut self, mut rect: Rect) {
         let Some(res) = self.resources.get(&self.scanout.resource) else { return };
         let Some([r, g, b]) = channel_offsets(res.format) else { return };
         let s = self.scanout.rect;
         let mut frame = self.screen.frame();
-        if !rect.fits(frame.width, frame.height) {
-            return;
+        // After Plymouth releases the GPU, Linux can select an empty scanout
+        // while its text console keeps drawing into the EFI framebuffer. Wait
+        // for actual RGB content before taking over. Once active, the GPU can
+        // still paint the screen black (e.g. for a screen lock).
+        if self.has_ramfb && !self.screen.gpu_active() {
+            let visible = (rect.y..rect.y + rect.height).any(|row| {
+                let start = (s.y + row) as usize * res.stride() + (s.x + rect.x) as usize * 4;
+                res.data[start..start + rect.width as usize * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[r] | p[g] | p[b] != 0)
+            });
+            if !visible {
+                return;
+            }
+            // Even a one-pixel flush must replace the entire firmware frame.
+            rect = Rect { x: 0, y: 0, width: s.width, height: s.height };
+        }
+        self.screen.set_gpu_active(true);
+        if (frame.width, frame.height) != (s.width, s.height) {
+            frame.width = s.width;
+            frame.height = s.height;
+            frame.pixels.resize(s.width as usize * s.height as usize * 4, 0);
         }
         let frame_stride = frame.stride();
         for row in rect.y..rect.y + rect.height {
@@ -317,7 +345,6 @@ impl Gpu {
                 self.screen.set_splash(false);
             }
         }
-        drop(frame);
         self.screen.changed();
     }
 
@@ -631,6 +658,50 @@ mod tests {
 
         assert_eq!(send(&mut gpu, &mut d, cmd::RESOURCE_UNREF, &words(&[7, 0]), 24).0, cmd::OK_NODATA);
         screen.with_frame(|f| assert_eq!(f.width, 0, "unref'ing the scanout's resource blanks it"));
+    }
+
+    #[test]
+    fn empty_scanout_leaves_the_efi_console_visible_until_the_first_draw() {
+        let screen = Screen::new(640, 480);
+        let mut gpu = Gpu::with_display(screen.clone(), true);
+        let full = Rect { x: 0, y: 0, width: 2, height: 1 };
+        let right = Rect { x: 1, width: 1, ..full };
+        gpu.create_2d(&words(&[1, 2, 2, 1]));
+        // Plymouth displays an image, then disables its scanout.
+        gpu.resources.get_mut(&1).unwrap().data[0] = 255;
+        gpu.set_scanout(full, 0, 1);
+        assert!(screen.gpu_active());
+        gpu.set_scanout(full, 0, 0);
+        *screen.frame() = crate::display::Frame { width: 1, height: 1, pixels: vec![42; 4] };
+        let generation = screen.generation();
+
+        // Linux selects a black XRGB buffer. The unused byte is not a colour.
+        gpu.create_2d(&words(&[2, 4, 2, 1]));
+        gpu.resources.get_mut(&2).unwrap().data[0] = 255;
+        gpu.set_scanout(full, 0, 2);
+        gpu.flush(full, 2);
+        assert!(!screen.gpu_active());
+        assert_eq!(screen.generation(), generation);
+        screen.with_frame(|f| assert_eq!(f.pixels, [42; 4]));
+
+        // A partial update takes over the whole frame, including the black left pixel.
+        gpu.resources.get_mut(&2).unwrap().data[5] = 1;
+        gpu.flush(right, 2);
+        assert!(screen.gpu_active());
+        screen.with_frame(|f| assert_eq!(f.pixels, [0, 0, 0, 255, 0, 0, 1, 255]));
+        gpu.resources.get_mut(&2).unwrap().data[5] = 0;
+        gpu.flush(right, 2);
+        assert!(screen.gpu_active(), "an active desktop can still blank the screen");
+    }
+
+    #[test]
+    fn black_scanout_is_valid_without_a_firmware_display() {
+        let screen = Screen::new(640, 480);
+        let mut gpu = Gpu::new(screen.clone());
+        gpu.create_2d(&words(&[1, 2, 1, 1]));
+        gpu.set_scanout(Rect { width: 1, height: 1, ..Rect::default() }, 0, 1);
+        assert!(screen.gpu_active());
+        screen.with_frame(|f| assert_eq!(f.pixels, [0; 4]));
     }
 
     #[test]
